@@ -115,6 +115,7 @@ dependencies {
     commonClasses("com.fasterxml.jackson.core:jackson-core:${versions.jacksonCore}")
     commonClasses("com.fasterxml.jackson.core:jackson-databind:${versions.jacksonDatabind}")
 
+    implementation(project(":launchdarkly-java-client-core"))
     implementation("com.google.code.gson:gson:${versions.gson}")
     implementation("androidx.annotation:annotation:${versions.androidAnnotation}")
     implementation("androidx.appcompat:appcompat:${versions.androidAppcompat}")
