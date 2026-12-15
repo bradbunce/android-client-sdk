@@ -1,0 +1,99 @@
+// Client-side SDK logic that does not depend on the Android framework. The Android SDK builds on
+// it, and so will the Java client SDK for desktop. It is plain Java, so it has to run both on
+// Android at the SDK's minimum API level and on a Java 8 JVM.
+
+plugins {
+    id("java-library")
+    id("signing")
+    id("maven-publish")
+    id("ru.vyarus.animalsniffer") version "1.7.2"
+}
+
+group = "com.launchdarkly"
+// Specified in gradle.properties; released together with the Android SDK, which depends on it.
+version = version
+
+base {
+    archivesName = "launchdarkly-java-client-core"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+    withSourcesJar()
+    withJavadocJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    // Compile against the Java 8 class library, not just to Java 8 bytecode.
+    options.release = 8
+}
+
+animalsniffer {
+    // Lambdas compile to invokedynamic calls on java.lang.invoke, which Android's D8 desugars.
+    ignore("java.lang.invoke.*")
+}
+
+dependencies {
+    // Fails the build if the code uses an API that Android's minSdk (21, as in the Android SDK's
+    // build.gradle) doesn't have, such as java.util.function or java.util.Base64.
+    signature("net.sf.androidscents.signature:android-api-level-21:5.0.1_r2@signature")
+}
+
+tasks.withType(Javadoc).configureEach {
+    // javadoc fails when no classes are documented. Until code moves in, the module holds only
+    // package-info.java, and the javadoc jar Maven Central requires is published empty.
+    onlyIf { source.files.any { it.name != "package-info.java" } }
+    if (options instanceof StandardJavadocDocletOptions) {
+        options.source = "8"
+    }
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+
+            artifactId = "launchdarkly-java-client-core"
+
+            pom {
+                name = "LaunchDarkly client-side SDK core"
+                description = "Internal implementation shared by the LaunchDarkly Android and Java client-side SDKs. Not a public API."
+                url = "https://github.com/launchdarkly/android-client-sdk"
+
+                licenses {
+                    license {
+                        name = "The Apache License, Version 2.0"
+                        url = "http://www.apache.org/licenses/LICENSE-2.0.txt"
+                    }
+                }
+
+                organization {
+                    name = "LaunchDarkly"
+                    url = "https://launchdarkly.com/"
+                }
+
+                developers {
+                    developer {
+                        id = "sdks"
+                        name = "LaunchDarkly SDK Team"
+                        email = "sdks@launchdarkly.com"
+                    }
+                }
+
+                scm {
+                    connection = "scm:git:git://github.com/launchdarkly/android-client-sdk.git"
+                    developerConnection = "scm:git:ssh:git@github.com:launchdarkly/android-client-sdk.git"
+                    url = "https://github.com/launchdarkly/android-client-sdk"
+                }
+            }
+        }
+    }
+}
+
+signing {
+    // The publish workflow passes the key with -Psigning.keyId. Without it, publishToMavenLocal
+    // works unsigned, so the Java client SDK can build against a local copy.
+    required = { project.hasProperty("signing.keyId") }
+    sign publishing.publications.mavenJava
+}
