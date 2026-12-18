@@ -14,10 +14,11 @@ import com.launchdarkly.sdk.fdv2.Selector;
  * The selector is stored in memory only and is not persisted across process restarts.
  * Immediately after startup or a context switch the selector will be {@link Selector#EMPTY}.
  * <p>
+ * It extends java-client-core's {@code SelectorSource}, so the FDv2 sources there can read it.
  * Analogous to {@code SelectorSource} in the java-server SDK (java-core). Kept separate from
  * the update-sink interface so that selector reads and flag writes remain independent concerns.
  */
-public interface SelectorSource {
+public interface SelectorSource extends com.launchdarkly.sdk.clientcore.SelectorSource {
 
     /**
      * Returns the current selector. Never null; may be {@link Selector#EMPTY}.
@@ -25,5 +26,6 @@ public interface SelectorSource {
      * @return the current selector
      */
     @NonNull
+    @Override
     Selector getSelector();
 }

@@ -1,0 +1,130 @@
+package com.launchdarkly.sdk.clientcore;
+
+import com.launchdarkly.sdk.fdv2.ChangeSet;
+import com.launchdarkly.sdk.fdv2.SourceResultType;
+import com.launchdarkly.sdk.fdv2.SourceSignal;
+
+import java.util.Map;
+
+/**
+ * What an FDv2 {@link Initializer} or {@link Synchronizer} produced: a change set, or a status such as an
+ * interruption or a goodbye. Internal: not part of either SDK's public API.
+ * <p>
+ * Generic over the flag type, so each SDK keeps its own flag model. The change set's map is passed through
+ * as it is: converting a result to an SDK's public result type never copies it.
+ *
+ * @param <F> the SDK's flag type
+ */
+public final class SourceResult<F> {
+    /** A result that is not a change set. */
+    public static final class Status {
+        private final SourceSignal state;
+        private final Throwable error;
+        private final String reason;
+
+        private Status(SourceSignal state, Throwable error, String reason) {
+            this.state = state;
+            this.error = error;
+            this.reason = reason;
+        }
+
+        /** The service said goodbye; the source may connect again. */
+        public static Status goodbye(String reason) {
+            return new Status(SourceSignal.GOODBYE, null, reason);
+        }
+
+        /** The source failed in a way it may recover from. */
+        public static Status interrupted(Throwable error) {
+            return new Status(SourceSignal.INTERRUPTED, error, null);
+        }
+
+        /** The source failed and will not recover. */
+        public static Status terminalError(Throwable error) {
+            return new Status(SourceSignal.TERMINAL_ERROR, error, null);
+        }
+
+        /** The source was closed. */
+        public static Status shutdown() {
+            return new Status(SourceSignal.SHUTDOWN, null, null);
+        }
+
+        public SourceSignal getState() {
+            return state;
+        }
+
+        /** @return the failure, or null */
+        public Throwable getError() {
+            return error;
+        }
+
+        /** @return the goodbye's reason, or null */
+        public String getReason() {
+            return reason;
+        }
+    }
+
+    private final SourceResultType resultType;
+    private final ChangeSet<Map<String, F>> changeSet;
+    private final Status status;
+    private final boolean fdv1Fallback;
+    private final boolean resetThresholdMet;
+
+    private SourceResult(SourceResultType resultType, ChangeSet<Map<String, F>> changeSet, Status status,
+                         boolean fdv1Fallback, boolean resetThresholdMet) {
+        this.resultType = resultType;
+        this.changeSet = changeSet;
+        this.status = status;
+        this.fdv1Fallback = fdv1Fallback;
+        this.resetThresholdMet = resetThresholdMet;
+    }
+
+    /**
+     * @param fdv1Fallback whether the service asked the SDK to fall back to FDv1
+     */
+    public static <F> SourceResult<F> changeSet(ChangeSet<Map<String, F>> changeSet, boolean fdv1Fallback) {
+        return new SourceResult<>(SourceResultType.CHANGE_SET, changeSet, null, fdv1Fallback, false);
+    }
+
+    /**
+     * @param fdv1Fallback whether the service asked the SDK to fall back to FDv1
+     */
+    public static <F> SourceResult<F> status(Status status, boolean fdv1Fallback) {
+        return new SourceResult<>(SourceResultType.STATUS, null, status, fdv1Fallback, false);
+    }
+
+    /**
+     * A result from an SDK's public type, keeping each of its fields, the reset-threshold flag included.
+     */
+    public static <F> SourceResult<F> of(SourceResultType resultType, ChangeSet<Map<String, F>> changeSet,
+                                         Status status, boolean fdv1Fallback, boolean resetThresholdMet) {
+        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, resetThresholdMet);
+    }
+
+    public SourceResultType getResultType() {
+        return resultType;
+    }
+
+    /** @return the change set, or null for a status */
+    public ChangeSet<Map<String, F>> getChangeSet() {
+        return changeSet;
+    }
+
+    /** @return the status, or null for a change set */
+    public Status getStatus() {
+        return status;
+    }
+
+    public boolean isFdv1Fallback() {
+        return fdv1Fallback;
+    }
+
+    /** Whether the synchronizer has delivered long enough for its retry state to reset. */
+    public boolean isResetThresholdMet() {
+        return resetThresholdMet;
+    }
+
+    /** This result, marked as meeting the reset threshold. */
+    public SourceResult<F> withResetThresholdMet() {
+        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, true);
+    }
+}
