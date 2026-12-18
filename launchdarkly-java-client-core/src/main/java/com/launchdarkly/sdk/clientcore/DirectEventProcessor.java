@@ -367,13 +367,31 @@ public class DirectEventProcessor implements Closeable {
     }
 
     /**
-     * Records an event an SDK built itself, as {@link EventCommitter#record}. For an evaluation this is the
-     * path that honors the event's sampling ratio and {@code excludeFromSummaries}, which
-     * {@link #recordEvaluationEvent} has no parameters for.
-     *
-     * @return the recording's sequence number; 0 if it was refused
+     * Records an evaluation event an SDK built itself. Unlike the other {@code recordEvaluationEvent}, it keeps
+     * the event's creation date, honors its sampling ratio and {@code excludeFromSummaries}, and keeps the full
+     * event only if it has {@code trackEvents}.
      */
-    public long record(Event event) {
+    public void recordEvaluationEvent(Event.FeatureRequest event) {
+        if (isStopped() || event == null) {
+            return;
+        }
+        committer.recordEvaluation(event);
+    }
+
+    /**
+     * Records an identify or custom event an SDK built itself, keeping its creation date. It is written at the
+     * same commit point {@link #recordIdentifyEvent} and {@link #recordCustomEvent} write theirs at. For an
+     * evaluation use {@link #recordEvaluationEvent(Event.FeatureRequest)}, which summarizes it.
+     */
+    public void recordEvent(Event event) {
+        if (isStopped() || event == null || event.getContext() == null) {
+            return;
+        }
+        committer.recordAtCommitPoint(event);
+    }
+
+    /** As {@link EventCommitter#record}. */
+    long record(Event event) {
         return committer.record(event);
     }
 
