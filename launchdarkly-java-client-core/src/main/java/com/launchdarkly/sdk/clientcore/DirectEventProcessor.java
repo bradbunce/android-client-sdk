@@ -366,8 +366,14 @@ public class DirectEventProcessor implements Closeable {
                 metricValue));
     }
 
-    /** As {@link EventCommitter#record}. */
-    long record(Event event) {
+    /**
+     * Records an event an SDK built itself, as {@link EventCommitter#record}. For an evaluation this is the
+     * path that honors the event's sampling ratio and {@code excludeFromSummaries}, which
+     * {@link #recordEvaluationEvent} has no parameters for.
+     *
+     * @return the recording's sequence number; 0 if it was refused
+     */
+    public long record(Event event) {
         return committer.record(event);
     }
 

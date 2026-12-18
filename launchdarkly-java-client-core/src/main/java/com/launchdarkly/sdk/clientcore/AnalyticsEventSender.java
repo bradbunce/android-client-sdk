@@ -44,14 +44,29 @@ public final class AnalyticsEventSender implements Closeable {
     private final boolean ownsClient;
     private final Headers baseHeaders;
     private final boolean compress;
+    private final String analyticsEventsPath;
     private final LDLogger logger;
 
     /**
+     * A sender that posts to the mobile key's path, {@link EventPaths#ANALYTICS_EVENTS_REQUEST_PATH}.
+     *
      * @param compress whether to send bodies gzip-encoded; the batch on disk stays plain JSON, and each
      *                 attempt compresses it again
      */
     public AnalyticsEventSender(HttpProperties httpProperties, boolean compress, LDLogger logger) {
+        this(httpProperties, EventPaths.ANALYTICS_EVENTS_REQUEST_PATH, compress, logger);
+    }
+
+    /**
+     * @param analyticsEventsPath the path under the events base URI that batches are posted to, which for a
+     *                            client-side ID is not the mobile key's path
+     * @param compress whether to send bodies gzip-encoded; the batch on disk stays plain JSON, and each
+     *                 attempt compresses it again
+     */
+    public AnalyticsEventSender(HttpProperties httpProperties, String analyticsEventsPath, boolean compress,
+                                LDLogger logger) {
         this.compress = compress;
+        this.analyticsEventsPath = analyticsEventsPath;
         this.logger = logger;
         if (httpProperties.getSharedHttpClient() == null) {
             this.client = httpProperties.toHttpClientBuilder().build();
@@ -99,8 +114,7 @@ public final class AnalyticsEventSender implements Closeable {
      * @return whether the events arrived and, where they did not, how long the next attempt should wait
      */
     Result sendBatch(EventLogFormat.Payload payload, int eventCount, String payloadId, URI eventsBaseUri) {
-        URI uri = HttpHelpers.concatenateUriPath(eventsBaseUri,
-                EventPaths.ANALYTICS_EVENTS_REQUEST_PATH);
+        URI uri = HttpHelpers.concatenateUriPath(eventsBaseUri, analyticsEventsPath);
         Request.Builder builder = new Request.Builder()
                 .url(uri.toString())
                 .headers(baseHeaders)
