@@ -222,6 +222,16 @@ public class EventStore implements Closeable {
     }
 
     /**
+     * Creates a store that holds events only in memory, for an SDK whose events are not persisted. It never
+     * reads or writes a file.
+     */
+    public static EventStore inMemory(int capacity, LDLogger logger) {
+        return new EventStore(() -> {
+            throw new IllegalStateException("an in-memory event store has no directory");
+        }, capacity, DEFAULT_CAPACITY_BYTES, DEFAULT_MAX_AGE_MILLIS, false, logger);
+    }
+
+    /**
      * Creates the store for one environment of one process, in a directory the caller already has, with the
      * default byte capacity and maximum age. The SDK itself uses the {@link BaseDirectory} overload.
      *
