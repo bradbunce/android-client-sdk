@@ -4,6 +4,11 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import com.launchdarkly.sdk.LDContext;
+import java.util.concurrent.Future;
+import java.io.IOException;
+import com.launchdarkly.sdk.EvaluationReason;
+import com.launchdarkly.sdk.internal.http.HttpProperties;
+import com.launchdarkly.sdk.android.subsystems.HttpConfiguration;
 import com.launchdarkly.sdk.LDValue;
 import com.launchdarkly.sdk.android.LDConfig.Builder.AutoEnvAttributes;
 import com.launchdarkly.sdk.android.env.EnvironmentReporterBuilder;
@@ -84,6 +89,24 @@ public abstract class EventProcessorTestBase {
                 .eventPersistence(persistence())
                 .flushIntervalMillis(NO_PERIODIC_FLUSH_MILLIS))
                 .pacingForTesting(DirectEventProcessor.Pacing.NONE);
+    }
+
+    /** Sets how long the processor a builder makes gives way to flag values. */
+    protected static EventProcessorBuilder withPacing(EventProcessorBuilder builder,
+                                                      com.launchdarkly.sdk.clientcore.DirectEventProcessor.Pacing pacing) {
+        return ((ComponentsImpl.EventProcessorBuilderImpl) builder).pacingForTesting(pacing);
+    }
+
+    /** Sets the retry delays of the processor a builder makes. */
+    protected static EventProcessorBuilder withRetryDelays(EventProcessorBuilder builder, long initialMillis,
+                                                           long normalCeilingMillis, long extendedCeilingMillis) {
+        return ((ComponentsImpl.EventProcessorBuilderImpl) builder)
+                .retryDelaysForTesting(initialMillis, normalCeilingMillis, extendedCeilingMillis);
+    }
+
+    /** The HTTP properties the SDK derives from an HTTP configuration. */
+    protected static HttpProperties httpProperties(HttpConfiguration httpConfiguration) {
+        return LDUtil.makeHttpProperties(httpConfiguration);
     }
 
     /**
@@ -175,6 +198,69 @@ public abstract class EventProcessorTestBase {
      * Flushes and returns every event the processor posted. {@code blockingFlush} does not return
      * until delivery completes, so there is no settling delay here.
      */
+    /** {@link #flushAndCollect(EventProcessor, HttpServer)} for a processor a test built directly. */
+    protected List<LDValue> flushAndCollect(com.launchdarkly.sdk.clientcore.DirectEventProcessor eventProcessor,
+                                            HttpServer server) {
+        return flushAndCollect(asEventProcessor(eventProcessor), server);
+    }
+
+    /** The shared processor as the Android SDK's interface: itself where it already is, else a view. */
+    protected static EventProcessor asEventProcessor(
+            final com.launchdarkly.sdk.clientcore.DirectEventProcessor processor) {
+        if (processor instanceof EventProcessor) {
+            return (EventProcessor) processor;
+        }
+        return new EventProcessor() {
+            @Override
+            public void recordEvaluationEvent(LDContext context, String flagKey, int flagVersion, int variation,
+                                              LDValue value, EvaluationReason reason, LDValue defaultValue,
+                                              boolean requireFullEvent, Long debugEventsUntilDate) {
+                processor.recordEvaluationEvent(context, flagKey, flagVersion, variation, value, reason,
+                        defaultValue, requireFullEvent, debugEventsUntilDate);
+            }
+
+            @Override
+            public void recordIdentifyEvent(LDContext context) {
+                processor.recordIdentifyEvent(context);
+            }
+
+            @Override
+            public void recordCustomEvent(LDContext context, String eventKey, LDValue data, Double metricValue) {
+                processor.recordCustomEvent(context, eventKey, data, metricValue);
+            }
+
+            @Override
+            public void setInBackground(boolean inBackground) {
+                processor.setInBackground(inBackground);
+            }
+
+            @Override
+            public void setOffline(boolean offline) {
+                processor.setOffline(offline);
+            }
+
+            @Override
+            public void flush() {
+                processor.flush();
+            }
+
+            @Override
+            public void blockingFlush() {
+                processor.blockingFlush();
+            }
+
+            @Override
+            public Future<Boolean> flushAsync() {
+                return processor.flushAsync();
+            }
+
+            @Override
+            public void close() throws IOException {
+                processor.close();
+            }
+        };
+    }
+
     protected List<LDValue> flushAndCollect(EventProcessor eventProcessor, HttpServer server) {
         eventProcessor.blockingFlush();
         return collectDelivered(server);

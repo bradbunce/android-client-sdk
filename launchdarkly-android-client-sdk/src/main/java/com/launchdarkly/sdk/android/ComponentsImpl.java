@@ -1,5 +1,10 @@
 package com.launchdarkly.sdk.android;
 
+import com.launchdarkly.sdk.clientcore.AnalyticsEventSender;
+import com.launchdarkly.sdk.clientcore.DeliveryRetryState;
+import com.launchdarkly.sdk.clientcore.EventStore;
+import com.launchdarkly.sdk.clientcore.EventTasks;
+import com.launchdarkly.sdk.clientcore.OutboundEventBuffer;
 import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.sdk.EvaluationReason;
 import com.launchdarkly.sdk.LDContext;
@@ -57,6 +62,7 @@ abstract class ComponentsImpl {
 
     static final ComponentConfigurer<EventProcessor> NULL_EVENT_PROCESSOR_FACTORY = new ComponentConfigurer<EventProcessor>() {
         public EventProcessor build(ClientContext clientContext) {
+            AndroidBatchFiles.register();
             return NullEventProcessor.INSTANCE;
         }
     };
@@ -167,9 +173,9 @@ abstract class ComponentsImpl {
                     pacing,
                     clientContext.isInBackground(),
                     true, // initiallyOffline
-                    EventUtil.makeEventsTaskExecutor(),
-                    EventUtil.makeEventsCommitExecutor(),
-                    EventUtil.makeDiagnosticsTaskExecutor(),
+                    EventTasks.makeEventsTaskExecutor(),
+                    EventTasks.makeEventsCommitExecutor(),
+                    EventTasks.makeDiagnosticsTaskExecutor(),
                     clientContext.getBaseLogger()
             );
         }
@@ -182,8 +188,9 @@ abstract class ComponentsImpl {
          * combination and they never touch each other's events.
          */
         private EventStore makeEventStore(ClientContext clientContext, ClientContextImpl impl) {
+            final PlatformState platformState = impl.getPlatformState();
             return EventStore.create(
-                    impl.getPlatformState(),
+                    platformState::getNoBackupFilesDir,
                     clientContext.getMobileKey(),
                     capacity,
                     capacityBytes,

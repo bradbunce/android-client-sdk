@@ -50,7 +50,7 @@ public class BatchLocksAndroidTest {
     public void neverCreatesABatchThatHasGone() throws IOException {
         File gone = new File(directory, "ready-gone-1");
         try {
-            BatchLocks.openThroughParcelFileDescriptor(gone).close();
+            AndroidBatchFiles.openThroughParcelFileDescriptor(gone).close();
             fail("opened a batch that is not there");
         } catch (FileNotFoundException expected) {
             // What expiry takes for a batch someone else has dealt with.
@@ -66,7 +66,7 @@ public class BatchLocksAndroidTest {
             out.write(contents);
         }
 
-        try (FileChannel channel = BatchLocks.openThroughParcelFileDescriptor(batch);
+        try (FileChannel channel = AndroidBatchFiles.openThroughParcelFileDescriptor(batch);
              FileLock exclusive = channel.tryLock()) {
             assertNotNull(exclusive);
             assertFalse(exclusive.isShared());
