@@ -30,7 +30,7 @@ import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.LDValue;
 import com.launchdarkly.sdk.android.Components;
 import com.launchdarkly.sdk.android.ConnectionInformation;
-import com.launchdarkly.sdk.android.EventPersistenceBenchmarkRunner;
+import com.launchdarkly.sdk.clientcore.EventPersistenceBenchmarkRunner;
 import com.launchdarkly.sdk.android.LDAllFlagsListener;
 import com.launchdarkly.sdk.android.LDClient;
 import com.launchdarkly.sdk.android.LDConfig;

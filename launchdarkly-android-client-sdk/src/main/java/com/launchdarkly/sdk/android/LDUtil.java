@@ -7,6 +7,8 @@ import androidx.annotation.Nullable;
 
 import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.logging.LogValues;
+import com.launchdarkly.sdk.clientcore.Digests;
+import com.launchdarkly.sdk.clientcore.HttpStatusCodes;
 import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.android.subsystems.ApplicationInfo;
 import com.launchdarkly.sdk.android.subsystems.Callback;
@@ -183,18 +185,7 @@ public class LDUtil {
      * @return the first {@code bytes} bytes of the input's SHA-256, in lowercase hex
      */
     static String hexDigest(String input, int bytes) {
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256")
-                    .digest(input.getBytes(Charset.forName("UTF-8")));
-            StringBuilder hex = new StringBuilder(bytes * 2);
-            for (int i = 0; i < bytes; i++) {
-                hex.append(Character.forDigit((hash[i] >> 4) & 0xf, 16));
-                hex.append(Character.forDigit(hash[i] & 0xf, 16));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException(e); // shouldn't be possible; SHA-256 is built in
-        }
+        return Digests.hexDigest(input, bytes);
     }
 
     static String urlSafeBase64(LDContext context) {
@@ -240,17 +231,7 @@ public class LDUtil {
      * @return true if retrying makes sense; false if it should be considered a permanent failure
      */
     static boolean isHttpErrorRecoverable(int statusCode) {
-        if (statusCode >= 400 && statusCode < 500) {
-            switch (statusCode) {
-                case 400: // bad request
-                case 408: // request timeout
-                case 429: // too many requests
-                    return true;
-                default:
-                    return false; // all other 4xx errors are unrecoverable
-            }
-        }
-        return true;
+        return HttpStatusCodes.isHttpErrorRecoverable(statusCode);
     }
 
     /**
@@ -259,7 +240,7 @@ public class LDUtil {
      * @return true if the status is unlikely to change, such as a rejected credential; false otherwise
      */
     static boolean isHttpErrorUnexpected(int statusCode) {
-        return !isHttpErrorRecoverable(statusCode);
+        return HttpStatusCodes.isHttpErrorUnexpected(statusCode);
     }
 
     /**
@@ -271,15 +252,7 @@ public class LDUtil {
      * @return true for a refusal of the payload
      */
     static boolean isEventPayloadRefused(int statusCode) {
-        switch (statusCode) {
-            case 400: // bad request
-            case 413: // content too large
-            case 415: // unsupported media type
-            case 422: // unprocessable content
-                return true;
-            default:
-                return false;
-        }
+        return HttpStatusCodes.isEventPayloadRefused(statusCode);
     }
 
     static void logExceptionAtErrorLevel(LDLogger logger, Throwable ex, String msgFormat, Object... msgArgs) {

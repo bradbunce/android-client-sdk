@@ -1,5 +1,6 @@
 package com.launchdarkly.sdk.android;
 
+import com.launchdarkly.sdk.clientcore.EventPaths;
 import com.launchdarkly.logging.LDLogger;
 
 import java.net.URI;
@@ -14,8 +15,8 @@ abstract class StandardEndpoints {
     static final String STREAMING_REQUEST_BASE_PATH = "/meval";
     static final String POLLING_REQUEST_GET_BASE_PATH = "/msdk/evalx/contexts";
     static final String POLLING_REQUEST_REPORT_BASE_PATH = "/msdk/evalx/context";
-    static final String ANALYTICS_EVENTS_REQUEST_PATH = "/mobile/events/bulk";
-    static final String DIAGNOSTIC_EVENTS_REQUEST_PATH = "/mobile/events/diagnostic";
+    static final String ANALYTICS_EVENTS_REQUEST_PATH = EventPaths.ANALYTICS_EVENTS_REQUEST_PATH;
+    static final String DIAGNOSTIC_EVENTS_REQUEST_PATH = EventPaths.DIAGNOSTIC_EVENTS_REQUEST_PATH;
 
     static final String FDV2_POLLING_REQUEST_GET_BASE_PATH = "/sdk/poll/eval";
     static final String FDV2_POLLING_REQUEST_POST_BASE_PATH = "/sdk/poll/eval";

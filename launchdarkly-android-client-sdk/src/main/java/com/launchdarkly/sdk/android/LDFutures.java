@@ -2,6 +2,8 @@ package com.launchdarkly.sdk.android;
 
 import androidx.annotation.NonNull;
 
+import com.launchdarkly.sdk.clientcore.AwaitFuture;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -50,7 +52,8 @@ public final class LDFutures {
 
     /**
      * Converts any Future to an LDAwaitFuture that completes when the given future completes.
-     * If the future is already an LDAwaitFuture, returns it as-is.
+     * If the future is already an LDAwaitFuture, returns it as-is. A future of the shared core is
+     * forwarded when it completes, also without a thread.
      * <p>
      * If the future is already done, it is resolved synchronously without spawning a thread.
      * Otherwise, a pooled daemon thread blocks on the future until it completes.
@@ -64,6 +67,21 @@ public final class LDFutures {
             @SuppressWarnings("unchecked")
             LDAwaitFuture<T> already = (LDAwaitFuture<T>) future;
             return already;
+        }
+        if (future instanceof AwaitFuture) {
+            // The shared core's own futures, such as the event processor's: forwarded when they
+            // complete, so no thread waits on them.
+            @SuppressWarnings("unchecked")
+            AwaitFuture<T> source = (AwaitFuture<T>) future;
+            LDAwaitFuture<T> forwarded = new LDAwaitFuture<>();
+            source.addListener(() -> {
+                try {
+                    forwarded.set(source.get());
+                } catch (Throwable t) {
+                    forwarded.setException(t instanceof ExecutionException && t.getCause() != null ? t.getCause() : t);
+                }
+            });
+            return forwarded;
         }
         LDAwaitFuture<T> result = new LDAwaitFuture<>();
         if (future.isDone()) {
@@ -228,124 +246,11 @@ class LDFailedFuture<T> implements Future<T> {
     }
 }
 
-class LDAwaitFuture<T> implements Future<T> {
-    private volatile T result = null;
-    private volatile Throwable error = null;
-    private volatile boolean completed = false;
-    private final Object lock = new Object();
-    private List<Runnable> listeners = new ArrayList<>();
-
+/**
+ * The Android SDK's name for {@link AwaitFuture}, which now lives in the shared core module.
+ */
+class LDAwaitFuture<T> extends AwaitFuture<T> {
     LDAwaitFuture() {}
-
-    void set(T value) {
-        List<Runnable> toNotify = completeWith(value, null);
-        runListeners(toNotify);
-    }
-
-    void setException(@NonNull Throwable error) {
-        List<Runnable> toNotify = completeWith(null, error);
-        runListeners(toNotify);
-    }
-
-    void addListener(@NonNull Runnable listener) {
-        synchronized (lock) {
-            if (!completed) {
-                listeners.add(listener);
-                return;
-            }
-        }
-        listener.run();
-    }
-
-    /**
-     * Removes a listener that was previously added. Used by anyOf to avoid accumulating
-     * listeners on long-lived futures when the race is decided by another future.
-     */
-    void removeListener(@NonNull Runnable listener) {
-        synchronized (lock) {
-            if (listeners != null) {
-                listeners.remove(listener);
-            }
-        }
-    }
-
-    /** For tests: returns current listener count so accumulation can be asserted. */
-    int getListenerCount() {
-        synchronized (lock) {
-            return listeners == null ? 0 : listeners.size();
-        }
-    }
-
-    @Override
-    public boolean cancel(boolean mayInterruptIfRunning) {
-        return false;
-    }
-
-    @Override
-    public boolean isCancelled() {
-        return false;
-    }
-
-    @Override
-    public boolean isDone() {
-        return completed;
-    }
-
-    @Override
-    public T get() throws ExecutionException, InterruptedException {
-        synchronized (lock) {
-            while (!completed) {
-                lock.wait();
-            }
-        }
-        if (error != null) {
-            throw new ExecutionException(error);
-        }
-        return result;
-    }
-
-    @Override
-    public T get(long timeout, @NonNull TimeUnit unit) throws ExecutionException,
-            TimeoutException, InterruptedException {
-        long remaining = unit.toNanos(timeout);
-        long doneAt = remaining + System.nanoTime();
-        synchronized (lock) {
-            while (!completed && remaining > 0) {
-                TimeUnit.NANOSECONDS.timedWait(lock, remaining);
-                remaining = doneAt - System.nanoTime();
-            }
-        }
-        if (!completed) {
-            throw new TimeoutException("LDAwaitFuture timed out awaiting completion");
-        }
-        if (error != null) {
-            throw new ExecutionException(error);
-        }
-        return result;
-    }
-
-    private List<Runnable> completeWith(T value, Throwable err) {
-        synchronized (lock) {
-            if (completed) {
-                return null;
-            }
-            this.result = value;
-            this.error = err;
-            this.completed = true;
-            List<Runnable> toNotify = listeners;
-            listeners = null;
-            lock.notifyAll();
-            return toNotify;
-        }
-    }
-
-    private static void runListeners(List<Runnable> listeners) {
-        if (listeners != null) {
-            for (Runnable r : listeners) {
-                r.run();
-            }
-        }
-    }
 }
 
 /**

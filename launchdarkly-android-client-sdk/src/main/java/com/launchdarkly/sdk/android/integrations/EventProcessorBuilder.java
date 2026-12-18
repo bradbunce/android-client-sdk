@@ -1,5 +1,6 @@
 package com.launchdarkly.sdk.android.integrations;
 
+import com.launchdarkly.sdk.clientcore.EventStore;
 import com.launchdarkly.sdk.AttributeRef;
 import com.launchdarkly.sdk.android.Components;
 import com.launchdarkly.sdk.android.LDConfig.Builder;
@@ -54,12 +55,12 @@ public abstract class EventProcessorBuilder implements ComponentConfigurer<Event
     /**
      * The default value for {@link #capacityBytes(long)}: 20 MiB.
      */
-    public static final long DEFAULT_CAPACITY_BYTES = 20L * 1024 * 1024;
+    public static final long DEFAULT_CAPACITY_BYTES = EventStore.DEFAULT_CAPACITY_BYTES;
 
     /**
      * The default value for {@link #maxAgeMillis(long)}: 24 hours.
      */
-    public static final long DEFAULT_MAX_AGE_MILLIS = 24L * 60 * 60 * 1000;
+    public static final long DEFAULT_MAX_AGE_MILLIS = EventStore.DEFAULT_MAX_AGE_MILLIS;
 
     /**
      * All attributes should be treated as private
