@@ -2,6 +2,7 @@ package com.launchdarkly.sdk.android;
 
 import com.launchdarkly.sdk.android.DataModel.Flag;
 import com.launchdarkly.sdk.android.subsystems.FDv2SourceResult;
+import com.launchdarkly.sdk.clientcore.AwaitFuture;
 import com.launchdarkly.sdk.clientcore.SourceResult;
 
 import java.io.IOException;
@@ -68,7 +69,7 @@ final class FDv2Results {
         return new com.launchdarkly.sdk.clientcore.Synchronizer<Flag>() {
             @Override
             public Future<SourceResult<Flag>> next() {
-                return new Mapped<>(synchronizer.next(), FDv2Results::toCore);
+                return map(synchronizer.next(), FDv2Results::toCore);
             }
 
             @Override
@@ -89,7 +90,7 @@ final class FDv2Results {
         return new com.launchdarkly.sdk.android.subsystems.Synchronizer() {
             @Override
             public Future<FDv2SourceResult> next() {
-                return new Mapped<>(synchronizer.next(), FDv2Results::toAndroid);
+                return map(synchronizer.next(), FDv2Results::toAndroid);
             }
 
             @Override
@@ -110,7 +111,7 @@ final class FDv2Results {
         return new com.launchdarkly.sdk.clientcore.Initializer<Flag>() {
             @Override
             public Future<SourceResult<Flag>> run() {
-                return new Mapped<>(initializer.run(), FDv2Results::toCore);
+                return map(initializer.run(), FDv2Results::toCore);
             }
 
             @Override
@@ -131,7 +132,7 @@ final class FDv2Results {
         return new com.launchdarkly.sdk.android.subsystems.Initializer() {
             @Override
             public Future<FDv2SourceResult> run() {
-                return new Mapped<>(initializer.run(), FDv2Results::toAndroid);
+                return map(initializer.run(), FDv2Results::toAndroid);
             }
 
             @Override
@@ -144,6 +145,27 @@ final class FDv2Results {
                 initializer.close();
             }
         };
+    }
+
+    /**
+     * A future converted as it completes. An {@link AwaitFuture} source, as every core and SDK source returns,
+     * gives an {@link AwaitFuture} that its listener completes, so a caller racing it with others waits on no
+     * thread. Any other future is converted when it is read.
+     */
+    static <A, B> Future<B> map(Future<A> source, final Conversion<A, B> conversion) {
+        if (!(source instanceof AwaitFuture)) {
+            return new Mapped<>(source, conversion);
+        }
+        final AwaitFuture<A> awaitable = (AwaitFuture<A>) source;
+        final AwaitFuture<B> converted = new AwaitFuture<>();
+        awaitable.addListener(() -> {
+            try {
+                converted.set(conversion.apply(awaitable.get()));
+            } catch (Throwable t) {
+                converted.setException(t instanceof ExecutionException && t.getCause() != null ? t.getCause() : t);
+            }
+        });
+        return converted;
     }
 
     /** Android's API level 21 has no java.util.function. */

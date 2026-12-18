@@ -4,6 +4,8 @@ import com.launchdarkly.sdk.android.DataModel.Flag;
 import com.launchdarkly.sdk.clientcore.FlagCodec;
 import com.launchdarkly.sdk.json.SerializationException;
 
+import java.util.Map;
+
 /** Builds Android's {@link Flag} from FDv2 data for java-client-core. */
 final class AndroidFlagCodec implements FlagCodec<Flag> {
     static final AndroidFlagCodec INSTANCE = new AndroidFlagCodec();
@@ -31,5 +33,10 @@ final class AndroidFlagCodec implements FlagCodec<Flag> {
     @Override
     public Flag deleted(String key, int version) {
         return Flag.deletedItemPlaceholder(key, version);
+    }
+
+    @Override
+    public Map<String, Flag> fromFDv1Flags(String json) throws SerializationException {
+        return EnvironmentData.fromJson(json).getAll();
     }
 }

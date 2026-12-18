@@ -3,6 +3,7 @@ package com.launchdarkly.sdk.android;
 import androidx.annotation.NonNull;
 
 import com.launchdarkly.logging.LDLogger;
+import com.launchdarkly.sdk.android.DataModel.Flag;
 import com.launchdarkly.sdk.android.subsystems.FDv2SourceResult;
 import com.launchdarkly.sdk.android.subsystems.Initializer;
 
@@ -10,66 +11,39 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 
 /**
- * FDv2 polling initializer: issues a single poll request and returns the result.
- * <p>
- * The result is a {@link FDv2SourceResult} containing either a CHANGE_SET (on success) or a
- * STATUS (on error or GOODBYE). All HTTP errors map to TERMINAL_ERROR so that the orchestrator
- * does not retry this initializer. If a non-empty selector is returned in the changeset, the
- * orchestrator considers initialization complete; an empty selector causes it to try the next
- * initializer.
- * <p>
- * {@link #close()} causes any in-flight poll to be abandoned and the returned future to complete
- * with a SHUTDOWN result.
+ * FDv2 polling initializer: java-client-core's {@code FDv2PollingInitializer} with Android's flags and
+ * failure types, as Android's {@link Initializer}. It polls once; every HTTP error is TERMINAL_ERROR, and
+ * {@link #close()} completes the result with SHUTDOWN.
  */
-final class FDv2PollingInitializer extends FDv2PollingBase implements Initializer {
-    private final SelectorSource selectorSource;
-    private final Executor executor;
-    private final LDAwaitFuture<FDv2SourceResult> shutdownFuture = new LDAwaitFuture<>();
+final class FDv2PollingInitializer implements Initializer {
+    private final com.launchdarkly.sdk.clientcore.FDv2PollingInitializer<Flag> core;
 
     /**
-     * @param requestor      the FDv2 requestor used to perform the poll
-     * @param selectorSource source of the current selector
-     * @param executor       executor used to run the poll task on a background thread; should use
-     *                       background-priority threads
-     * @param logger         logger
+     * @param executor runs the poll on a background thread; should use background-priority threads
      */
     FDv2PollingInitializer(
             @NonNull FDv2Requestor requestor,
             @NonNull SelectorSource selectorSource,
             @NonNull Executor executor,
             @NonNull LDLogger logger) {
-        super(requestor, logger);
-        this.selectorSource = selectorSource;
-        this.executor = executor;
+        this.core = new com.launchdarkly.sdk.clientcore.FDv2PollingInitializer<>(requestor, selectorSource,
+                executor, AndroidFlagCodec.INSTANCE, AndroidSourceFailures.INSTANCE, logger);
     }
 
     @Override
     @NonNull
     public Future<FDv2SourceResult> run() {
-        LDAwaitFuture<FDv2SourceResult> pollFuture = new LDAwaitFuture<>();
-
-        executor.execute(() -> {
-            try {
-                FDv2SourceResult result = doPoll(selectorSource.getSelector(), true);
-                pollFuture.set(result);
-            } catch (RuntimeException e) {
-                LDUtil.logExceptionAtErrorLevel(logger, e, "Unexpected exception in polling initializer");
-                pollFuture.set(FDv2SourceResult.status(FDv2SourceResult.Status.terminalError(e), false));
-            }
-        });
-
-        return LDFutures.anyOf(shutdownFuture, pollFuture);
+        return FDv2Results.map(core.run(), FDv2Results::toAndroid);
     }
 
     @Override
     public void close() {
-        shutdownFuture.set(FDv2SourceResult.status(FDv2SourceResult.Status.shutdown(), false));
-        closeRequestor();
+        core.close();
     }
 
     @Override
     @NonNull
     public String name() {
-        return "PollingInitializer(V2)";
+        return core.name();
     }
 }
