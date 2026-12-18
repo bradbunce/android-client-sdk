@@ -283,6 +283,49 @@ final class EventCommitter {
     }
 
     /**
+     * As {@link #recordEvaluation(LDContext, String, int, int, LDValue, EvaluationReason, LDValue, boolean, Long)},
+     * for an SDK that builds the event itself. Its own creation date is kept, it is counted unless
+     * {@code excludeFromSummaries}, it is kept in full only if {@code trackEvents}, and the full and debug
+     * events are both sampled by its sampling ratio.
+     */
+    void recordEvaluation(Event.FeatureRequest event) {
+        try {
+            if (closed.get() || event.getContext() == null) {
+                return;
+            }
+            Event debugEvent = shouldDebugEvent(event.getDebugEventsUntilDate()) ? event.toDebugEvent() : null;
+            boolean contextsExceeded;
+            boolean warnContextsExceeded;
+            boolean needsCommit;
+            synchronized (recordLock) {
+                if (closed.get()) {
+                    return;
+                }
+                recordedSequence++;
+                contextsExceeded = !eventBuffer.summarize(event);
+                warnContextsExceeded = contextsExceeded
+                        && summaryContextsExceeded.compareAndSet(false, true);
+                if (event.isTrackEvents()) {
+                    addPending(event);
+                }
+                if (debugEvent != null) {
+                    addPending(debugEvent);
+                }
+                needsCommit = pending.size() >= PENDING_COMMIT_THRESHOLD;
+            }
+            if (contextsExceeded) {
+                reportContextsExceeded(warnContextsExceeded);
+            }
+            if (needsCommit) {
+                scheduleCommitWherePersisting();
+            }
+        } catch (RuntimeException e) {
+            // As in the other recordEvaluation: on the caller's thread, so a failure is logged, not thrown.
+            logUnexpectedError(e);
+        }
+    }
+
+    /**
      * Records an {@code identify} or {@code track} event, and at {@code IMMEDIATE} writes it before returning.
      * <p>
      * At {@code DEFERRED} it writes nothing itself (durability §13.3), and is committed with what is held
