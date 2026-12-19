@@ -1,9 +1,5 @@
-package com.launchdarkly.sdk.android;
+package com.launchdarkly.sdk.clientcore;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-
-import com.launchdarkly.sdk.android.subsystems.Synchronizer;
 
 /**
  * Wraps a synchronizer factory with availability state (available/blocked) and park state.
@@ -11,7 +7,7 @@ import com.launchdarkly.sdk.android.subsystems.Synchronizer;
  * <p>
  * Package-private for internal use by FDv2DataSource.
  */
-final class SynchronizerFactoryWithState {
+final class SynchronizerFactoryWithState<F> {
 
     enum State {
         /** This synchronizer is available to use. */
@@ -20,7 +16,7 @@ final class SynchronizerFactoryWithState {
         Blocked
     }
 
-    private final FDv2DataSource.DataSourceFactory<Synchronizer> factory;
+    private final SourceFactory<Synchronizer<F>> factory;
     private State state = State.Available;
     private final boolean isFDv1Fallback;
 
@@ -34,11 +30,11 @@ final class SynchronizerFactoryWithState {
      */
     private MonotonicTime unparkTime = null;
 
-    SynchronizerFactoryWithState(@NonNull FDv2DataSource.DataSourceFactory<Synchronizer> factory) {
+    SynchronizerFactoryWithState(SourceFactory<Synchronizer<F>> factory) {
         this(factory, false);
     }
 
-    SynchronizerFactoryWithState(@NonNull FDv2DataSource.DataSourceFactory<Synchronizer> factory, boolean isFDv1Fallback) {
+    SynchronizerFactoryWithState(SourceFactory<Synchronizer<F>> factory, boolean isFDv1Fallback) {
         this.factory = factory;
         this.isFDv1Fallback = isFDv1Fallback;
     }
@@ -55,7 +51,7 @@ final class SynchronizerFactoryWithState {
         state = State.Available;
     }
 
-    Synchronizer build() {
+    Synchronizer<F> build() {
         return factory.build();
     }
 
@@ -76,7 +72,7 @@ final class SynchronizerFactoryWithState {
         parkCount = 0;
     }
 
-    void park(@NonNull MonotonicTime unparkTime) {
+    void park(MonotonicTime unparkTime) {
         this.unparkTime = unparkTime;
     }
 
@@ -85,7 +81,6 @@ final class SynchronizerFactoryWithState {
      *
      * @return the unpark time, or null if the synchronizer is not parked
      */
-    @Nullable
     MonotonicTime getUnparkTime() {
         return unparkTime;
     }
@@ -95,7 +90,7 @@ final class SynchronizerFactoryWithState {
      *
      * @param now the current time
      */
-    void unparkIfExpired(@NonNull MonotonicTime now) {
+    void unparkIfExpired(MonotonicTime now) {
         if (unparkTime != null && !now.isBefore(unparkTime)) {
             unparkTime = null;
         }

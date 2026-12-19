@@ -1,4 +1,4 @@
-package com.launchdarkly.sdk.android;
+package com.launchdarkly.sdk.clientcore;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;

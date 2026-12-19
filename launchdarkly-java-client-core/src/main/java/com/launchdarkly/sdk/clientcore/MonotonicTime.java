@@ -1,14 +1,13 @@
-package com.launchdarkly.sdk.android;
-
-import androidx.annotation.NonNull;
+package com.launchdarkly.sdk.clientcore;
 
 import java.util.concurrent.TimeUnit;
 
 /**
  * A point in time on the monotonic clock of {@link System#nanoTime()}. Changes to the system clock do not affect it.
  * The value has no meaning as a date, so it is only useful to compare with other {@code MonotonicTime} values.
+ * Internal: not part of either SDK's public API.
  */
-final class MonotonicTime {
+public final class MonotonicTime {
     private final long nanos;
 
     private MonotonicTime(long nanos) {
@@ -20,8 +19,7 @@ final class MonotonicTime {
      *
      * @return the current time
      */
-    @NonNull
-    static MonotonicTime now() {
+    public static MonotonicTime now() {
         return new MonotonicTime(System.nanoTime());
     }
 
@@ -31,8 +29,7 @@ final class MonotonicTime {
      * @param nanos the value of {@link System#nanoTime()}
      * @return the time
      */
-    @NonNull
-    static MonotonicTime ofNanos(long nanos) {
+    public static MonotonicTime ofNanos(long nanos) {
         return new MonotonicTime(nanos);
     }
 
@@ -42,8 +39,7 @@ final class MonotonicTime {
      * @param millis the milliseconds to add
      * @return the later time
      */
-    @NonNull
-    MonotonicTime plusMillis(long millis) {
+    public MonotonicTime plusMillis(long millis) {
         return new MonotonicTime(nanos + TimeUnit.MILLISECONDS.toNanos(millis));
     }
 
@@ -53,7 +49,7 @@ final class MonotonicTime {
      * @param other the other time
      * @return true if this time is before the other time
      */
-    boolean isBefore(@NonNull MonotonicTime other) {
+    public boolean isBefore(MonotonicTime other) {
         // The nanosecond count can overflow, so compare the difference instead of the counts.
         return nanos - other.nanos < 0;
     }
@@ -64,7 +60,7 @@ final class MonotonicTime {
      * @param other the other time
      * @return the nanoseconds until the other time
      */
-    long nanosUntil(@NonNull MonotonicTime other) {
+    public long nanosUntil(MonotonicTime other) {
         return other.nanos - nanos;
     }
 }

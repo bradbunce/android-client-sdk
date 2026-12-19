@@ -1,10 +1,5 @@
-package com.launchdarkly.sdk.android;
+package com.launchdarkly.sdk.clientcore;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-
-import com.launchdarkly.sdk.android.subsystems.Initializer;
-import com.launchdarkly.sdk.android.subsystems.Synchronizer;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -15,12 +10,12 @@ import java.util.List;
  * advances through the lists (with optional block state for synchronizers),
  * and closes the previous source when switching.
  * <p>
- * Package-private for internal use by FDv2DataSource.
+ * Package-private for internal use by {@link FDv2DataSource}.
  */
-final class SourceManager implements Closeable {
+final class SourceManager<F> implements Closeable {
 
-    private final List<SynchronizerFactoryWithState> synchronizerFactories;
-    private final List<FDv2DataSource.DataSourceFactory<Initializer>> initializers;
+    private final List<SynchronizerFactoryWithState<F>> synchronizerFactories;
+    private final List<SourceFactory<Initializer<F>>> initializers;
 
     private final Object activeSourceLock = new Object();
     private Closeable activeSource;
@@ -30,7 +25,7 @@ final class SourceManager implements Closeable {
     private int synchronizerIndex = -1;
     private int initializerIndex = -1;
 
-    private SynchronizerFactoryWithState currentSynchronizerFactory;
+    private SynchronizerFactoryWithState<F> currentSynchronizerFactory;
 
     /**
      * The time at which the fallback to FDv1 ends, or null if the SDK is not falling back to FDv1. Accessed only
@@ -39,8 +34,8 @@ final class SourceManager implements Closeable {
     private MonotonicTime fdv1FallbackEndTime;
 
     SourceManager(
-            @NonNull List<SynchronizerFactoryWithState> synchronizerFactories,
-            @NonNull List<FDv2DataSource.DataSourceFactory<Initializer>> initializers
+            List<SynchronizerFactoryWithState<F>> synchronizerFactories,
+            List<SourceFactory<Initializer<F>>> initializers
     ) {
         this.synchronizerFactories = synchronizerFactories;
         this.initializers = initializers;
@@ -57,7 +52,7 @@ final class SourceManager implements Closeable {
 
     /** True if any synchronizer is marked as FDv1 fallback. */
     boolean hasFDv1Fallback() {
-        for (SynchronizerFactoryWithState s : synchronizerFactories) {
+        for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
             if (s.isFDv1Fallback()) {
                 return true;
             }
@@ -66,7 +61,7 @@ final class SourceManager implements Closeable {
     }
 
     boolean hasFDv2Synchronizers() {
-        for (SynchronizerFactoryWithState s : synchronizerFactories) {
+        for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
             if (!s.isFDv1Fallback()) {
                 return true;
             }
@@ -81,10 +76,10 @@ final class SourceManager implements Closeable {
      *
      * @param endTime the time at which the fallback to FDv1 ends
      */
-    void startFDv1Fallback(@NonNull MonotonicTime endTime) {
+    void startFDv1Fallback(MonotonicTime endTime) {
         synchronized (activeSourceLock) {
             fdv1FallbackEndTime = endTime;
-            for (SynchronizerFactoryWithState s : synchronizerFactories) {
+            for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
                 if (s.isFDv1Fallback()) {
                     s.unblock();
                 } else {
@@ -100,7 +95,6 @@ final class SourceManager implements Closeable {
      *
      * @return the end time, or null if the SDK is not falling back to FDv1
      */
-    @Nullable
     MonotonicTime getFDv1FallbackEndTime() {
         synchronized (activeSourceLock) {
             return fdv1FallbackEndTime;
@@ -119,7 +113,7 @@ final class SourceManager implements Closeable {
                 return false;
             }
             fdv1FallbackEndTime = null;
-            for (SynchronizerFactoryWithState s : synchronizerFactories) {
+            for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
                 if (s.isFDv1Fallback()) {
                     s.block();
                 } else {
@@ -137,14 +131,14 @@ final class SourceManager implements Closeable {
     void unparkExpiredSynchronizers() {
         synchronized (activeSourceLock) {
             MonotonicTime now = MonotonicTime.now();
-            for (SynchronizerFactoryWithState s : synchronizerFactories) {
+            for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
                 s.unparkIfExpired(now);
             }
         }
     }
 
-    private SynchronizerFactoryWithState getNextAvailableSynchronizer() {
-        SynchronizerFactoryWithState candidate = null;
+    private SynchronizerFactoryWithState<F> getNextAvailableSynchronizer() {
+        SynchronizerFactoryWithState<F> candidate = null;
         unparkExpiredSynchronizers();
         int visited = 0;
         while (visited < synchronizerFactories.size()) {
@@ -152,7 +146,7 @@ final class SourceManager implements Closeable {
             if (synchronizerIndex >= synchronizerFactories.size()) {
                 synchronizerIndex = 0;
             }
-            SynchronizerFactoryWithState c = synchronizerFactories.get(synchronizerIndex);
+            SynchronizerFactoryWithState<F> c = synchronizerFactories.get(synchronizerIndex);
             if (c.isEligible()) {
                 candidate = c;
                 break;
@@ -167,7 +161,7 @@ final class SourceManager implements Closeable {
      * and return it. Returns null if shutdown or no available synchronizers.
      * Skips synchronizers whose factory returns null from build().
      */
-    Synchronizer getNextAvailableSynchronizerAndSetActive() {
+    Synchronizer<F> getNextAvailableSynchronizerAndSetActive() {
         synchronized (activeSourceLock) {
             if (isShutdown) {
                 currentSynchronizerFactory = null;
@@ -176,7 +170,7 @@ final class SourceManager implements Closeable {
             int limit = synchronizerFactories.size();
             int tried = 0;
             while (tried < limit) {
-                SynchronizerFactoryWithState factoryWithState = getNextAvailableSynchronizer();
+                SynchronizerFactoryWithState<F> factoryWithState = getNextAvailableSynchronizer();
                 if (factoryWithState == null) {
                     currentSynchronizerFactory = null;
                     return null;
@@ -184,7 +178,7 @@ final class SourceManager implements Closeable {
                 tried++;
                 // Set before the build, so that a build that throws leaves this synchronizer current.
                 currentSynchronizerFactory = factoryWithState;
-                Synchronizer synchronizer = factoryWithState.build();
+                Synchronizer<F> synchronizer = factoryWithState.build();
                 if (synchronizer == null) {
                     continue;
                 }
@@ -211,7 +205,7 @@ final class SourceManager implements Closeable {
         return getAvailableSynchronizerCount() > 0;
     }
 
-    private FDv2DataSource.DataSourceFactory<Initializer> getNextInitializer() {
+    private SourceFactory<Initializer<F>> getNextInitializer() {
         initializerIndex++;
         if (initializerIndex >= initializers.size()) {
             return null;
@@ -236,7 +230,7 @@ final class SourceManager implements Closeable {
         }
     }
 
-    void parkCurrentSynchronizer(@NonNull MonotonicTime unparkTime) {
+    void parkCurrentSynchronizer(MonotonicTime unparkTime) {
         synchronized (activeSourceLock) {
             currentSynchronizerFactory.park(unparkTime);
         }
@@ -247,11 +241,10 @@ final class SourceManager implements Closeable {
      *
      * @return the earliest unpark time, or null if no available synchronizer is parked
      */
-    @Nullable
     MonotonicTime getEarliestUnparkTime() {
         synchronized (activeSourceLock) {
             MonotonicTime earliest = null;
-            for (SynchronizerFactoryWithState s : synchronizerFactories) {
+            for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
                 MonotonicTime unparkTime = s.getUnparkTime();
                 if (s.getState() == SynchronizerFactoryWithState.State.Available
                         && unparkTime != null
@@ -274,17 +267,17 @@ final class SourceManager implements Closeable {
      * and return it. Returns null if shutdown or no more initializers.
      * Skips initializers whose factory returns null from build().
      */
-    Initializer getNextInitializerAndSetActive() {
+    Initializer<F> getNextInitializerAndSetActive() {
         synchronized (activeSourceLock) {
             if (isShutdown) {
                 return null;
             }
             while (true) {
-                FDv2DataSource.DataSourceFactory<Initializer> factory = getNextInitializer();
+                SourceFactory<Initializer<F>> factory = getNextInitializer();
                 if (factory == null) {
                     return null;
                 }
-                Initializer initializer = factory.build();
+                Initializer<F> initializer = factory.build();
                 if (initializer != null) {
                     if (activeSource != null) {
                         safeClose(activeSource);
@@ -303,7 +296,7 @@ final class SourceManager implements Closeable {
      */
     boolean hasOtherAvailableSynchronizer() {
         synchronized (activeSourceLock) {
-            for (SynchronizerFactoryWithState s : synchronizerFactories) {
+            for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
                 if (s != currentSynchronizerFactory && s.isEligible()) {
                     return true;
                 }
@@ -319,7 +312,7 @@ final class SourceManager implements Closeable {
      */
     boolean hasMorePreferredAvailableSynchronizer() {
         synchronized (activeSourceLock) {
-            for (SynchronizerFactoryWithState s : synchronizerFactories) {
+            for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
                 if (s == currentSynchronizerFactory) {
                     return false;
                 }
@@ -346,7 +339,7 @@ final class SourceManager implements Closeable {
     int getAvailableSynchronizerCount() {
         synchronized (activeSourceLock) {
             int count = 0;
-            for (SynchronizerFactoryWithState s : synchronizerFactories) {
+            for (SynchronizerFactoryWithState<F> s : synchronizerFactories) {
                 if (s.getState() == SynchronizerFactoryWithState.State.Available) {
                     count++;
                 }

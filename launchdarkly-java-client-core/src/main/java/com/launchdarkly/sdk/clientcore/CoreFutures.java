@@ -1,6 +1,9 @@
 package com.launchdarkly.sdk.clientcore;
 
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -9,6 +12,56 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class CoreFutures {
     private CoreFutures() {}
+
+    /**
+     * Created on first use, so the pool exists only when {@link #fromFuture} bridges a pending future of
+     * another kind, as an application's own source may return.
+     */
+    private static volatile ExecutorService bridgeExecutor;
+
+    private static ExecutorService getBridgeExecutor() {
+        ExecutorService e = bridgeExecutor;
+        if (e == null) {
+            synchronized (CoreFutures.class) {
+                e = bridgeExecutor;
+                if (e == null) {
+                    e = Executors.newCachedThreadPool(r -> {
+                        Thread t = new Thread(r, "LaunchDarkly-FutureBridge");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                    bridgeExecutor = e;
+                }
+            }
+        }
+        return e;
+    }
+
+    /**
+     * An {@link AwaitFuture} that completes as the given future does. An {@link AwaitFuture} is returned
+     * as it is, and a future already done is read at once. Any other future is waited on by a pooled daemon
+     * thread until it completes.
+     */
+    public static <T> AwaitFuture<T> fromFuture(final Future<T> future) {
+        if (future instanceof AwaitFuture) {
+            return (AwaitFuture<T>) future;
+        }
+        final AwaitFuture<T> result = new AwaitFuture<>();
+        if (future.isDone()) {
+            copy(future, result);
+            return result;
+        }
+        getBridgeExecutor().execute(() -> copy(future, result));
+        return result;
+    }
+
+    private static <T> void copy(Future<T> from, AwaitFuture<T> to) {
+        try {
+            to.set(from.get());
+        } catch (Throwable t) {
+            to.setException(t instanceof ExecutionException && t.getCause() != null ? t.getCause() : t);
+        }
+    }
 
     /**
      * A future that completes with whichever of these completes first. Once one has, the listeners on the
