@@ -21,7 +21,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * {@link Synchronizer}. It fetches through a {@link FeatureFetcher} (the same transport used by the
  * production FDv1 polling data source) and delivers each response as a full change set.
  */
-final class FDv1PollingSynchronizer implements Synchronizer {
+final class FDv1PollingSynchronizer implements Synchronizer, CoreBacked.CoreSynchronizer {
     private final com.launchdarkly.sdk.clientcore.FDv1PollingSynchronizer<Flag> core;
 
     /**
@@ -53,6 +53,11 @@ final class FDv1PollingSynchronizer implements Synchronizer {
     @Override
     public void close() {
         core.close();
+    }
+
+    @Override
+    public com.launchdarkly.sdk.clientcore.FDv1PollingSynchronizer<Flag> core() {
+        return core;
     }
 
     @Override

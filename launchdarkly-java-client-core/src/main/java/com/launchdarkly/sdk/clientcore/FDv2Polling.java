@@ -81,6 +81,17 @@ public final class FDv2Polling {
                     : SourceResult.<F>status(SourceResult.Status.interrupted(cause), false);
         }
 
+        SourceResult<F> result = toResult(response, codec, failures, logger, selector, oneShot);
+        return response.isFdv1Fallback() ? result.withFdv1FallbackTtlMillis(response.getFdv1FallbackTtlMillis()) : result;
+    }
+
+    private static <F> SourceResult<F> toResult(
+            FDv2Requestor.FDv2PayloadResponse response,
+            FlagCodec<F> codec,
+            SourceFailures failures,
+            LDLogger logger,
+            Selector selector,
+            boolean oneShot) {
         boolean fdv1Fallback = response.isFdv1Fallback();
 
         // 304 Not Modified: nothing changed
@@ -90,7 +101,7 @@ public final class FDv2Polling {
                     ChangeSetType.None,
                     selector,
                     Collections.<String, F>emptyMap(),
-                    null,
+                    response.getEnvironmentId(),
                     true), fdv1Fallback);
         }
 
@@ -134,7 +145,7 @@ public final class FDv2Polling {
                             ((FDv2ProtocolHandler.FDv2ActionChangeset) action).getChangeset();
                     try {
                         ChangeSet<Map<String, F>> changeSet =
-                                FDv2ChangeSets.toChangeSet(raw, codec, logger);
+                                FDv2ChangeSets.toChangeSet(raw, response.getEnvironmentId(), codec, logger);
                         return SourceResult.<F>changeSet(changeSet, fdv1Fallback);
                     } catch (SerializationException e) {
                         LogHelpers.logExceptionAtErrorLevel(logger, e, "Polling failed to translate changeset");

@@ -63,9 +63,12 @@ final class FDv2Results {
         }
     }
 
-    /** An application's or the SDK's Android synchronizer, as core sees it. */
+    /** An application's or the SDK's Android synchronizer, as core sees it: an SDK source's own core one. */
     static com.launchdarkly.sdk.clientcore.Synchronizer<Flag> toCore(
             final com.launchdarkly.sdk.android.subsystems.Synchronizer synchronizer) {
+        if (synchronizer instanceof CoreBacked.CoreSynchronizer) {
+            return ((CoreBacked.CoreSynchronizer) synchronizer).core();
+        }
         return new com.launchdarkly.sdk.clientcore.Synchronizer<Flag>() {
             @Override
             public Future<SourceResult<Flag>> next() {
@@ -105,9 +108,12 @@ final class FDv2Results {
         };
     }
 
-    /** An application's or the SDK's Android initializer, as core sees it. */
+    /** An application's or the SDK's Android initializer, as core sees it: an SDK source's own core one. */
     static com.launchdarkly.sdk.clientcore.Initializer<Flag> toCore(
             final com.launchdarkly.sdk.android.subsystems.Initializer initializer) {
+        if (initializer instanceof CoreBacked.CoreInitializer) {
+            return ((CoreBacked.CoreInitializer) initializer).core();
+        }
         return new com.launchdarkly.sdk.clientcore.Initializer<Flag>() {
             @Override
             public Future<SourceResult<Flag>> run() {

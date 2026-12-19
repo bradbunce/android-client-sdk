@@ -402,7 +402,7 @@ public class FDv2DataSource<F> {
                     }
                     fallBackToFDv1(
                             sink,
-                            jittered(defaultFDv1FallbackTtlMillis),
+                            fdv1FallbackTtlMillis(result),
                             result.getStatus() != null ? result.getStatus().getError() : null);
                     return;
                 }
@@ -556,6 +556,21 @@ public class FDv2DataSource<F> {
      */
     private static long jittered(long delayMillis) {
         return delayMillis - ThreadLocalRandom.current().nextLong(delayMillis / 2 + 1);
+    }
+
+    /**
+     * The time to stay on FDv1 after a fallback directive (CSFDV2 8.3): the server's TTL if it sent one of
+     * at most the default, used without jitter; otherwise the default, less up to half of it as jitter.
+     *
+     * @param result the result that carried the directive
+     * @return the fallback TTL, in milliseconds
+     */
+    private long fdv1FallbackTtlMillis(SourceResult<F> result) {
+        Long serverTtl = result.getFdv1FallbackTtlMillis();
+        if (serverTtl != null && serverTtl > 0 && serverTtl <= defaultFDv1FallbackTtlMillis) {
+            return serverTtl;
+        }
+        return jittered(defaultFDv1FallbackTtlMillis);
     }
 
     /**
@@ -825,7 +840,7 @@ public class FDv2DataSource<F> {
                             if (result.isFdv1Fallback()) {
                                 if (sourceManager.isCurrentSynchronizerFDv1Fallback()) {
                                     // A directive during the FDv1 fallback replaces its TTL, and FDv1 keeps running.
-                                    long fallbackTtlMillis = jittered(defaultFDv1FallbackTtlMillis);
+                                    long fallbackTtlMillis = fdv1FallbackTtlMillis(result);
                                     sourceManager.startFDv1Fallback(MonotonicTime.now().plusMillis(fallbackTtlMillis));
                                     logger.info("FDv2 retry scheduled in {}s.",
                                             TimeUnit.MILLISECONDS.toSeconds(fallbackTtlMillis));
@@ -833,7 +848,7 @@ public class FDv2DataSource<F> {
                                     // A directive to fall back to FDv1 ends the run of an FDv2 synchronizer.
                                     fallBackToFDv1(
                                             sink,
-                                            jittered(defaultFDv1FallbackTtlMillis),
+                                            fdv1FallbackTtlMillis(result),
                                             result.getStatus() != null ? result.getStatus().getError() : null);
                                     // The directive takes over, so there is no failover delay after a park.
                                     parked = false;

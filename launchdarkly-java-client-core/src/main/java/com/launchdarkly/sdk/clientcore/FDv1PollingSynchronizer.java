@@ -114,12 +114,12 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
 
         fetcher.fetch(new FDv1Fetcher.Callback() {
             @Override
-            public void onSuccess(String json) {
+            public void onSuccess(String json, String environmentId) {
                 try {
                     logger.debug("FDv1 fallback polling response received");
                     Map<String, F> flags = codec.fromFDv1Flags(json);
                     ChangeSet<Map<String, F>> changeSet = new ChangeSet<>(
-                            ChangeSetType.Full, Selector.EMPTY, flags, null, true);
+                            ChangeSetType.Full, Selector.EMPTY, flags, environmentId, true);
                     resultFuture.set(SourceResult.changeSet(changeSet, false));
                 } catch (SerializationException e) {
                     LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed to parse response");

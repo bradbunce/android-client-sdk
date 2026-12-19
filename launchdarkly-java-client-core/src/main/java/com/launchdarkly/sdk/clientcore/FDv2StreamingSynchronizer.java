@@ -337,6 +337,15 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         }
     }
 
+    private static Long fallbackTtl(ResponseHeaders headers) {
+        return headers == null ? null
+                : HeaderConstants.parseFDv1FallbackTtlMillis(headers.value(HeaderConstants.FDV1_FALLBACK_TTL_HEADER));
+    }
+
+    private static <F> SourceResult<F> withFallbackTtl(SourceResult<F> result, Long ttlMillis) {
+        return result.isFdv1Fallback() ? result.withFdv1FallbackTtlMillis(ttlMillis) : result;
+    }
+
     private static boolean isFdv1Fallback(ResponseHeaders headers) {
         if (headers == null) {
             return false;
@@ -356,6 +365,9 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         }
 
         boolean fdv1Fallback = isFdv1Fallback(event.getHeaders());
+        Long fallbackTtl = fdv1Fallback ? fallbackTtl(event.getHeaders()) : null;
+        String environmentId = event.getHeaders() == null
+                ? null : event.getHeaders().value(HeaderConstants.ENVIRONMENT_ID_HEADER);
 
         FDv2Event fdv2Event;
         try {
@@ -363,10 +375,10 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
                     GsonHelpers.gsonInstance().fromJson(eventData, com.google.gson.JsonElement.class));
         } catch (Exception e) {
             LogHelpers.logExceptionAtErrorLevel(logger, e, "Failed to parse SSE event '{}'", eventName);
-            resultQueue.put(SourceResult.<F>status(
+            resultQueue.put(withFallbackTtl(SourceResult.<F>status(
                     SourceResult.Status.interrupted(
                             failures.failure("Failed to parse SSE event", e, SourceFailures.Kind.INVALID_RESPONSE_BODY)),
-                    fdv1Fallback));
+                    fdv1Fallback), fallbackTtl));
             restartStream(true);
             return;
         }
@@ -376,10 +388,10 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
             action = protocolHandler.handleEvent(fdv2Event);
         } catch (Exception e) {
             LogHelpers.logExceptionAtErrorLevel(logger, e, "Protocol handler error for event '{}'", eventName);
-            resultQueue.put(SourceResult.<F>status(
+            resultQueue.put(withFallbackTtl(SourceResult.<F>status(
                     SourceResult.Status.interrupted(
                             failures.failure("Protocol handler error", e, SourceFailures.Kind.INVALID_RESPONSE_BODY)),
-                    fdv1Fallback));
+                    fdv1Fallback), fallbackTtl));
             restartStream(true);
             return;
         }
@@ -389,17 +401,17 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
                 FDv2ChangeSet raw = ((FDv2ProtocolHandler.FDv2ActionChangeset) action).getChangeset();
                 try {
                     ChangeSet<Map<String, F>> changeSet =
-                            FDv2ChangeSets.toChangeSet(raw, codec, logger);
+                            FDv2ChangeSets.toChangeSet(raw, environmentId, codec, logger);
                     recordStreamInit(false);
                     streamStarted = 0;
-                    resultQueue.put(SourceResult.changeSet(changeSet, fdv1Fallback));
+                    resultQueue.put(withFallbackTtl(SourceResult.changeSet(changeSet, fdv1Fallback), fallbackTtl));
                     startResetThresholdTimerIfNeeded();
                 } catch (Exception e) {
                     LogHelpers.logExceptionAtErrorLevel(logger, e, "Failed to translate changeset");
                     SourceResult<F> result = SourceResult.<F>status(SourceResult.Status.interrupted(
                         failures.failure("Failed to translate changeset", e, SourceFailures.Kind.INVALID_RESPONSE_BODY)),
                         fdv1Fallback);
-                    resultQueue.put(result);
+                    resultQueue.put(withFallbackTtl(result, fallbackTtl));
                     restartStream(true);
                 }
                 break;
@@ -416,7 +428,7 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
             case GOODBYE: {
                 String reason = ((FDv2ProtocolHandler.FDv2ActionGoodbye) action).getReason();
                 logger.info("Stream received GOODBYE with reason: '{}'", reason);
-                resultQueue.put(SourceResult.<F>status(SourceResult.Status.goodbye(reason), fdv1Fallback));
+                resultQueue.put(withFallbackTtl(SourceResult.<F>status(SourceResult.Status.goodbye(reason), fdv1Fallback), fallbackTtl));
                 restartStream(false);
                 break;
             }
@@ -426,10 +438,10 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
                 logger.error("FDv2 protocol internal error ({}): {}",
                         internalError.getErrorType(), internalError.getMessage());
                 cancelResetThresholdTimer();
-                resultQueue.put(SourceResult.<F>status(
+                resultQueue.put(withFallbackTtl(SourceResult.<F>status(
                         SourceResult.Status.interrupted(
                                 failures.failure("FDv2 protocol internal error: " + internalError.getMessage(), null, SourceFailures.Kind.INVALID_RESPONSE_BODY)),
-                        fdv1Fallback));
+                        fdv1Fallback), fallbackTtl));
                 // Only restart for invalid-data errors (bad payload or JSON); for unknown events
                 // or protocol sequence violations the stream may still be healthy.
                 FDv2ProtocolHandler.FDv2ProtocolErrorType errorType = internalError.getErrorType();
@@ -479,10 +491,14 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         protocolHandler.reset();
 
         boolean fdv1Fallback = isFdv1Fallback(event.getHeaders());
+        Long fallbackTtl = fdv1Fallback ? fallbackTtl(event.getHeaders()) : null;
 
         if (t instanceof StreamHttpErrorException) {
             StreamHttpErrorException httpError = (StreamHttpErrorException) t;
-            fdv1Fallback = fdv1Fallback || isFdv1Fallback(httpError.getHeaders());
+            if (!fdv1Fallback && isFdv1Fallback(httpError.getHeaders())) {
+                fdv1Fallback = true;
+                fallbackTtl = fallbackTtl(httpError.getHeaders());
+            }
             int code = httpError.getCode();
             boolean recoverable = HttpStatusCodes.isHttpErrorRecoverable(code);
             Exception failure = failures.invalidResponseCode(
@@ -490,8 +506,8 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
 
             if (!recoverable) {
                 logger.error("Encountered non-retriable error: {}. Aborting connection to stream. Verify correct Mobile Key and Stream URI", code);
-                shutdownFuture.set(SourceResult.<F>status(
-                        SourceResult.Status.terminalError(failure), fdv1Fallback));
+                shutdownFuture.set(withFallbackTtl(SourceResult.<F>status(
+                        SourceResult.Status.terminalError(failure), fdv1Fallback), fallbackTtl));
                 EventSource es;
                 synchronized (closeLock) {
                     closed = true;
@@ -510,15 +526,15 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
             } else {
                 logger.warn("Stream received HTTP error {}; will retry", code);
                 streamStarted = System.currentTimeMillis();
-                resultQueue.put(SourceResult.<F>status(SourceResult.Status.interrupted(failure), fdv1Fallback));
+                resultQueue.put(withFallbackTtl(SourceResult.<F>status(SourceResult.Status.interrupted(failure), fdv1Fallback), fallbackTtl));
             }
         } else {
             LogHelpers.logExceptionAtWarnLevel(logger, t, "Stream network error");
             streamStarted = System.currentTimeMillis();
-            resultQueue.put(SourceResult.<F>status(
+            resultQueue.put(withFallbackTtl(SourceResult.<F>status(
                     SourceResult.Status.interrupted(
                             failures.failure("Stream network error", t, SourceFailures.Kind.NETWORK_FAILURE)),
-                    fdv1Fallback));
+                    fdv1Fallback), fallbackTtl));
         }
     }
 

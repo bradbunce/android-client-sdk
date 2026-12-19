@@ -15,7 +15,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * failure types, as Android's {@link Synchronizer}. It polls at a fixed interval, after an optional initial
  * delay, and a TERMINAL_ERROR ends it.
  */
-final class FDv2PollingSynchronizer implements Synchronizer {
+final class FDv2PollingSynchronizer implements Synchronizer, CoreBacked.CoreSynchronizer {
     private final com.launchdarkly.sdk.clientcore.FDv2PollingSynchronizer<Flag> core;
 
     /**
@@ -45,6 +45,11 @@ final class FDv2PollingSynchronizer implements Synchronizer {
     @Override
     public void close() {
         core.close();
+    }
+
+    @Override
+    public com.launchdarkly.sdk.clientcore.FDv2PollingSynchronizer<Flag> core() {
+        return core;
     }
 
     @Override

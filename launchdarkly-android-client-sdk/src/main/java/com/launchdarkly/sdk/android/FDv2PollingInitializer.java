@@ -15,7 +15,7 @@ import java.util.concurrent.Future;
  * failure types, as Android's {@link Initializer}. It polls once; every HTTP error is TERMINAL_ERROR, and
  * {@link #close()} completes the result with SHUTDOWN.
  */
-final class FDv2PollingInitializer implements Initializer {
+final class FDv2PollingInitializer implements Initializer, CoreBacked.CoreInitializer {
     private final com.launchdarkly.sdk.clientcore.FDv2PollingInitializer<Flag> core;
 
     /**
@@ -39,6 +39,11 @@ final class FDv2PollingInitializer implements Initializer {
     @Override
     public void close() {
         core.close();
+    }
+
+    @Override
+    public com.launchdarkly.sdk.clientcore.FDv2PollingInitializer<Flag> core() {
+        return core;
     }
 
     @Override

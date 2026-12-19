@@ -29,6 +29,16 @@ public final class FDv2ChangeSets {
      */
     public static <F> ChangeSet<Map<String, F>> toChangeSet(FDv2ChangeSet changeset, FlagCodec<F> codec,
                                                             LDLogger logger) throws SerializationException {
+        return toChangeSet(changeset, null, codec, logger);
+    }
+
+    /**
+     * @param environmentId the environment ID from {@code x-ld-envid}, or null
+     * @throws SerializationException if a put's object is not a flag
+     */
+    public static <F> ChangeSet<Map<String, F>> toChangeSet(FDv2ChangeSet changeset, String environmentId,
+                                                            FlagCodec<F> codec, LDLogger logger)
+            throws SerializationException {
         ChangeSetType changeSetType;
         switch (changeset.getType()) {
             case FULL:
@@ -64,6 +74,6 @@ public final class FDv2ChangeSets {
         }
 
         Selector selector = changeset.getSelector() != null ? changeset.getSelector() : Selector.EMPTY;
-        return new ChangeSet<>(changeSetType, selector, flags, null, true);
+        return new ChangeSet<>(changeSetType, selector, flags, environmentId, true);
     }
 }

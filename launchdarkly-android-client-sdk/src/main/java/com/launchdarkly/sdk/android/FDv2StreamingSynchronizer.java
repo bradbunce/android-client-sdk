@@ -23,7 +23,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * Maintains a long-lived SSE connection. If an optional {@link FDv2Requestor} is supplied, {@code ping} SSE
  * events are handled by issuing a poll request. If no requestor is supplied, {@code ping} events are ignored.
  */
-final class FDv2StreamingSynchronizer implements Synchronizer {
+final class FDv2StreamingSynchronizer implements Synchronizer, CoreBacked.CoreSynchronizer {
     /**
      * The time a stream must stay healthy, from its first valid result, to meet the reset threshold.
      */
@@ -81,6 +81,11 @@ final class FDv2StreamingSynchronizer implements Synchronizer {
     @Override
     public void close() {
         core.close();
+    }
+
+    @Override
+    public com.launchdarkly.sdk.clientcore.FDv2StreamingSynchronizer<Flag> core() {
+        return core;
     }
 
     @Override

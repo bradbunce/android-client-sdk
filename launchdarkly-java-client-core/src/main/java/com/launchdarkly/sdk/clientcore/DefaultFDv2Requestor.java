@@ -185,10 +185,14 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
         try {
             int code = response.code();
             boolean fdv1Fallback = isFdv1Fallback(response);
+            String environmentId = response.header(HeaderConstants.ENVIRONMENT_ID_HEADER);
+            Long fallbackTtl = fdv1Fallback
+                    ? HeaderConstants.parseFDv1FallbackTtlMillis(response.header(HeaderConstants.FDV1_FALLBACK_TTL_HEADER))
+                    : null;
 
             if (code == 304) {
                 logger.debug("FDv2 polling: 304 Not Modified");
-                future.set(FDv2PayloadResponse.notModified(fdv1Fallback));
+                future.set(FDv2PayloadResponse.notModified(fdv1Fallback).withHeaders(environmentId, fallbackTtl));
                 return;
             }
 
@@ -200,7 +204,7 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
                 } else {
                     logger.warn("Polling request failed with HTTP {}", code);
                 }
-                future.set(FDv2PayloadResponse.failure(code, fdv1Fallback));
+                future.set(FDv2PayloadResponse.failure(code, fdv1Fallback).withHeaders(environmentId, fallbackTtl));
                 return;
             }
 
@@ -219,7 +223,7 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
             String bodyStr = body.string();
             logger.debug("Polling response received");
             List<FDv2Event> events = FDv2Event.parseEventsArray(bodyStr);
-            future.set(FDv2PayloadResponse.success(events, code, fdv1Fallback));
+            future.set(FDv2PayloadResponse.success(events, code, fdv1Fallback).withHeaders(environmentId, fallbackTtl));
 
         } catch (Exception e) {
             future.setException(e);

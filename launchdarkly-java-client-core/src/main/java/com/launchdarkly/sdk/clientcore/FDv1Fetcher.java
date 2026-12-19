@@ -9,8 +9,16 @@ import java.io.Closeable;
 public interface FDv1Fetcher extends Closeable {
     /** Receives the outcome of one fetch. Exactly one method is called, on any thread. */
     interface Callback {
+        /**
+         * @param json          the response body: a JSON object of flags keyed by flag key
+         * @param environmentId the environment ID from {@code x-ld-envid}, or null
+         */
+        void onSuccess(String json, String environmentId);
+
         /** @param json the response body: a JSON object of flags keyed by flag key */
-        void onSuccess(String json);
+        default void onSuccess(String json) {
+            onSuccess(json, null);
+        }
 
         /**
          * @param error the failure; an HTTP status error is one that {@link SourceFailures#responseCodeOf}
