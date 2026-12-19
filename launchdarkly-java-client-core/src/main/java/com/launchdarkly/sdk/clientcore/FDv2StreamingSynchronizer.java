@@ -69,6 +69,7 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
     private final URI streamBaseUri;
     private final String streamRequestPath;
     private final boolean usePost;
+    private final String secureModeHash;
     private final LDContext evaluationContext;
     private final SelectorSource selectorSource;
     private final FDv2Requestor requestor;
@@ -141,6 +142,52 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
             LDLogger logger,
             DiagnosticStore diagnosticStore
     ) {
+        this(evaluationContext, selectorSource, streamBaseUri, streamRequestPath, requestor,
+                initialReconnectDelayMillis, resetThresholdMillis, evaluationReasons, usePost, null, httpProperties,
+                executor, scheduler, codec, failures, logger, diagnosticStore);
+    }
+
+    /**
+     * @param evaluationContext            the context to evaluate flags for
+     * @param selectorSource               source of the current selector, sent as the request basis
+     * @param streamBaseUri                base URI for the stream endpoint
+     * @param streamRequestPath            path appended to the base URI for the stream request
+     * @param requestor                    optional requestor for handling ping events via poll; may be null
+     * @param initialReconnectDelayMillis  delay before reconnecting after an error, in milliseconds
+     * @param resetThresholdMillis         time a stream must stay healthy to meet the reset threshold, in
+     *                                     milliseconds
+     * @param evaluationReasons           true to request evaluation reasons in the stream
+     * @param usePost                      true to send the context in the request body via HTTP POST
+     * @param secureModeHash               the context's secure mode hash, sent as the {@code h} query
+     *                                     parameter (CSFDV2 3.2.3); null when secure mode is not in use
+     * @param httpProperties               HTTP configuration for the stream request
+     * @param executor                     executor used to run the streaming loop on a background
+     *                                     thread; should use background-priority threads
+     * @param scheduler                    scheduler for the reset threshold timer
+     * @param codec                        builds the SDK's flags
+     * @param failures                     makes the SDK's failure types
+     * @param logger                       logger
+     * @param diagnosticStore              optional store for stream diagnostics; may be null
+     */
+    public FDv2StreamingSynchronizer(
+            LDContext evaluationContext,
+            SelectorSource selectorSource,
+            URI streamBaseUri,
+            String streamRequestPath,
+            FDv2Requestor requestor,
+            int initialReconnectDelayMillis,
+            long resetThresholdMillis,
+            boolean evaluationReasons,
+            boolean usePost,
+            String secureModeHash,
+            HttpProperties httpProperties,
+            Executor executor,
+            ScheduledExecutorService scheduler,
+            FlagCodec<F> codec,
+            SourceFailures failures,
+            LDLogger logger,
+            DiagnosticStore diagnosticStore
+    ) {
         this.evaluationContext = evaluationContext;
         this.selectorSource = selectorSource;
         this.streamBaseUri = streamBaseUri;
@@ -150,6 +197,7 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         this.resetThresholdMillis = resetThresholdMillis;
         this.evaluationReasons = evaluationReasons;
         this.usePost = usePost;
+        this.secureModeHash = secureModeHash;
         this.httpProperties = httpProperties;
         this.executor = executor;
         this.scheduler = scheduler;
@@ -287,6 +335,9 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         }
         if (evaluationReasons) {
             uri = HttpHelpers.addQueryParam(uri, "withReasons", "true");
+        }
+        if (secureModeHash != null) {
+            uri = HttpHelpers.addQueryParam(uri, "h", secureModeHash);
         }
         return uri;
     }

@@ -43,12 +43,15 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
     private static final String BASIS_PARAM = "basis";
     private static final String FILTER_PARAM = "filter";
     private static final String WITH_REASONS_PARAM = "withReasons";
+    private static final String SECURE_MODE_HASH_PARAM = "h";
     private static final String IF_NONE_MATCH_HEADER = "If-None-Match";
     private static final String ETAG_HEADER = "ETag";
 
     private final OkHttpClient httpClient;
     private final URI pollingUri;
-    private final okhttp3.Headers headers;
+    /** Headers are built for each request, so an application's header transform sees every one. */
+    private final HttpProperties httpProperties;
+    private final String secureModeHash;
     private final boolean usePost;
     private final boolean evaluationReasons;
     private final RequestBody postBody;
@@ -83,11 +86,41 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
             boolean evaluationReasons,
             String payloadFilter,
             LDLogger logger) {
+        this(evaluationContext, baseUri, getRequestPath, postRequestPath, httpProperties, usePost,
+                evaluationReasons, payloadFilter, null, logger);
+    }
+
+    /**
+     * @param evaluationContext  the context to evaluate flags for
+     * @param baseUri            polling base URI from service endpoints
+     * @param getRequestPath     path for GET requests (context appended as a path segment)
+     * @param postRequestPath    path for POST requests (context sent in the request body)
+     * @param httpProperties     SDK HTTP configuration (timeouts, proxy, TLS, user-agent, etc.)
+     * @param usePost            if true, send context in the request body via POST; otherwise
+     *                           append the base64-encoded context to the GET path
+     * @param evaluationReasons  if true, append {@code withReasons=true} to the query string
+     * @param payloadFilter      optional payload filter key; sent as {@code filter} query param
+     * @param secureModeHash     the context's secure mode hash, sent as the {@code h} query param
+     *                           (CSFDV2 3.2.3); null when secure mode is not in use
+     * @param logger             logger
+     */
+    public DefaultFDv2Requestor(
+            LDContext evaluationContext,
+            URI baseUri,
+            String getRequestPath,
+            String postRequestPath,
+            HttpProperties httpProperties,
+            boolean usePost,
+            boolean evaluationReasons,
+            String payloadFilter,
+            String secureModeHash,
+            LDLogger logger) {
         this.usePost = usePost;
         this.evaluationReasons = evaluationReasons;
         this.payloadFilter = payloadFilter;
         this.logger = logger;
-        this.headers = httpProperties.toHeadersBuilder().build();
+        this.httpProperties = httpProperties;
+        this.secureModeHash = secureModeHash;
 
         // Precompute the base polling URI for the chosen request method. For GET, the
         // base64-encoded context is a fixed path segment (context never changes after
@@ -129,12 +162,15 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
             if (evaluationReasons) {
                 requestUri = HttpHelpers.addQueryParam(requestUri, WITH_REASONS_PARAM, "true");
             }
+            if (secureModeHash != null) {
+                requestUri = HttpHelpers.addQueryParam(requestUri, SECURE_MODE_HASH_PARAM, secureModeHash);
+            }
 
             logger.debug("Polling request to: {}", requestUri);
 
             Request.Builder reqBuilder = new Request.Builder()
                     .url(requestUri.toURL())
-                    .headers(headers);
+                    .headers(httpProperties.toHeadersBuilder().build());
 
             if (usePost) {
                 reqBuilder.post(postBody);
