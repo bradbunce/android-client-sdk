@@ -564,24 +564,9 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
 
             if (!recoverable) {
                 logger.error("Encountered non-retriable error: {}. Aborting connection to stream. Verify correct Mobile Key and Stream URI", code);
-                shutdownFuture.set(withFallbackTtl(SourceResult.<F>status(
+                endStream(withFallbackTtl(SourceResult.<F>status(
                         SourceResult.Status.terminalError(failure), fdv1Fallback), fallbackTtl)
                         .withRetryAfterMillis(retryAfter));
-                EventSource es;
-                synchronized (closeLock) {
-                    closed = true;
-                    es = eventSource;
-                    eventSource = null;
-                }
-                if (es != null) {
-                    es.close();
-                }
-                if (requestor != null) {
-                    try {
-                        requestor.close();
-                    } catch (IOException ignored) {
-                    }
-                }
             } else {
                 logger.warn("Stream received HTTP error {}; will retry", code);
                 streamStarted = System.currentTimeMillis();
@@ -590,6 +575,13 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
                 // The next reconnect waits for the server's Retry-After, if it sent one, by up to an hour.
                 activateRetryDelay(retryAfter);
             }
+        } else if (!HttpStatusCodes.isTransportFailureRecoverable(t)) {
+            // An unexpected failure, such as an untrusted certificate, will not pass on a reconnect: stop, to be parked.
+            LogHelpers.logExceptionAtErrorLevel(logger, t, "Stream failed with a certificate error; aborting connection to stream");
+            endStream(withFallbackTtl(SourceResult.<F>status(
+                    SourceResult.Status.terminalError(
+                            failures.failure("Stream certificate error", t, SourceFailures.Kind.NETWORK_FAILURE)),
+                    fdv1Fallback), fallbackTtl));
         } else {
             LogHelpers.logExceptionAtWarnLevel(logger, t, "Stream network error");
             activateRetryDelay(null);
@@ -598,6 +590,31 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
                     SourceResult.Status.interrupted(
                             failures.failure("Stream network error", t, SourceFailures.Kind.NETWORK_FAILURE)),
                     fdv1Fallback), fallbackTtl));
+        }
+    }
+
+    /**
+     * Stops the stream for good after a failure that reconnecting will not fix, and reports it through the
+     * shutdown future, so every current and later {@link #next()} returns it.
+     *
+     * @param result the terminal error
+     */
+    private void endStream(SourceResult<F> result) {
+        shutdownFuture.set(result);
+        EventSource es;
+        synchronized (closeLock) {
+            closed = true;
+            es = eventSource;
+            eventSource = null;
+        }
+        if (es != null) {
+            es.close();
+        }
+        if (requestor != null) {
+            try {
+                requestor.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 

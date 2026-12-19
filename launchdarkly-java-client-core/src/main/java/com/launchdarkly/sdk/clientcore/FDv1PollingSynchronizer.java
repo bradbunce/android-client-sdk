@@ -167,6 +167,10 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
                             ? SourceResult.Status.interrupted(failure)
                             : SourceResult.Status.terminalError(failure);
                     resultFuture.set(SourceResult.<F>status(status, false).withRetryAfterMillis(retryAfterMillis));
+                } else if (!HttpStatusCodes.isTransportFailureRecoverable(e)) {
+                    // An unexpected failure, such as an untrusted certificate, ends the synchronizer, so it is parked.
+                    LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed with a certificate error");
+                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.terminalError(e), false).withRetryAfterMillis(retryAfterMillis));
                 } else if (e instanceof IOException) {
                     LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed with network error");
                     resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(e), false).withRetryAfterMillis(retryAfterMillis));

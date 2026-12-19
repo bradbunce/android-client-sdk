@@ -71,12 +71,16 @@ public final class FDv2Polling {
             return SourceResult.<F>status(SourceResult.Status.interrupted(e), false);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
-            if (cause instanceof IOException) {
+            boolean recoverable = HttpStatusCodes.isTransportFailureRecoverable(cause);
+            if (!recoverable) {
+                LogHelpers.logExceptionAtErrorLevel(logger, cause, "Polling failed with a certificate error");
+            } else if (cause instanceof IOException) {
                 LogHelpers.logExceptionAtErrorLevel(logger, cause, "Polling failed with network error");
             } else {
                 LogHelpers.logExceptionAtErrorLevel(logger, cause, "Polling failed");
             }
-            return oneShot
+            // An unexpected failure, such as an untrusted certificate, ends a synchronizer, so it is parked.
+            return oneShot || !recoverable
                     ? SourceResult.<F>status(SourceResult.Status.terminalError(cause), false)
                     : SourceResult.<F>status(SourceResult.Status.interrupted(cause), false);
         }
