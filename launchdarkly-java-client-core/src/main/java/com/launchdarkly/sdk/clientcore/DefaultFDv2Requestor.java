@@ -40,7 +40,6 @@ import okhttp3.ResponseBody;
  */
 public class DefaultFDv2Requestor implements FDv2Requestor {
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
-    private static final String FDV1_FALLBACK_HEADER = "x-ld-fd-fallback";
     private static final String BASIS_PARAM = "basis";
     private static final String FILTER_PARAM = "filter";
     private static final String WITH_REASONS_PARAM = "withReasons";
@@ -176,7 +175,7 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
     }
 
     private static boolean isFdv1Fallback(Response response) {
-        String value = response.header(FDV1_FALLBACK_HEADER);
+        String value = response.header(HeaderConstants.FDV1_FALLBACK_HEADER);
         return value != null && value.equalsIgnoreCase("true");
     }
 
