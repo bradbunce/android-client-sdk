@@ -10,6 +10,7 @@ import com.launchdarkly.sdk.json.SerializationException;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -38,12 +39,14 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
     private final AsyncQueue<SourceResult<F>> resultQueue = new AsyncQueue<>();
     private final AwaitFuture<SourceResult<F>> shutdownFuture = new AwaitFuture<>();
 
+    private final ScheduledExecutorService executor;
+    private final long pollIntervalMillis;
     private volatile ScheduledFuture<?> scheduledTask;
     private final Object taskLock = new Object();
 
     /**
-     * Only {@link #pollAndEnqueue()} reads or writes this. {@code scheduleWithFixedDelay} never starts a run
-     * of it before the previous run has finished.
+     * Only {@link #pollAndEnqueue()} reads or writes this. Each poll schedules the next, so runs never
+     * overlap.
      */
     private int consecutiveSuccessfulPolls = 0;
 
@@ -60,14 +63,16 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
         this.codec = codec;
         this.failures = failures;
         this.logger = logger;
+        this.executor = executor;
+        this.pollIntervalMillis = pollIntervalMillis;
 
         synchronized (taskLock) {
-            scheduledTask = executor.scheduleWithFixedDelay(this::pollAndEnqueue, initialDelayMillis,
-                    pollIntervalMillis, TimeUnit.MILLISECONDS);
+            scheduledTask = executor.schedule(this::pollAndEnqueue, initialDelayMillis, TimeUnit.MILLISECONDS);
         }
     }
 
     private void pollAndEnqueue() {
+        long nextDelayMillis = pollIntervalMillis;
         try {
             SourceResult<F> result = doPoll();
 
@@ -97,11 +102,28 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
             }
 
             resultQueue.put(result);
+            // A failure's Retry-After can push the next poll back, by up to an hour (DATASYSTEM 1.2.12.5).
+            nextDelayMillis = RetryAfter.atLeast(pollIntervalMillis, result.getRetryAfterMillis());
         } catch (RuntimeException e) {
             // An exception must not escape: the executor would cancel the task silently.
             LogHelpers.logExceptionAtErrorLevel(logger, e, "Unexpected exception in FDv1 polling synchronizer task");
             consecutiveSuccessfulPolls = 0;
             resultQueue.put(SourceResult.<F>status(SourceResult.Status.interrupted(e), false));
+        }
+        scheduleNextPoll(nextDelayMillis);
+    }
+
+    /** Schedules the next poll, unless the synchronizer was closed or ended. */
+    private void scheduleNextPoll(long delayMillis) {
+        synchronized (taskLock) {
+            if (scheduledTask == null) {
+                return;
+            }
+            try {
+                scheduledTask = executor.schedule(this::pollAndEnqueue, delayMillis, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException e) {
+                scheduledTask = null;
+            }
         }
     }
 
@@ -130,7 +152,7 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
             }
 
             @Override
-            public void onError(Throwable e) {
+            public void onError(Throwable e, Long retryAfterMillis) {
                 int code = failures.responseCodeOf(e);
                 if (code >= 0) {
                     if (code == 400) {
@@ -144,13 +166,13 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
                     SourceResult.Status status = recoverable
                             ? SourceResult.Status.interrupted(failure)
                             : SourceResult.Status.terminalError(failure);
-                    resultFuture.set(SourceResult.<F>status(status, false));
+                    resultFuture.set(SourceResult.<F>status(status, false).withRetryAfterMillis(retryAfterMillis));
                 } else if (e instanceof IOException) {
                     LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed with network error");
-                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(e), false));
+                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(e), false).withRetryAfterMillis(retryAfterMillis));
                 } else {
                     LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed");
-                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(e), false));
+                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(e), false).withRetryAfterMillis(retryAfterMillis));
                 }
             }
         });

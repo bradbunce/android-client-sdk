@@ -86,6 +86,8 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
     private final AwaitFuture<SourceResult<F>> shutdownFuture = new AwaitFuture<>();
     private final AtomicBoolean started = new AtomicBoolean(false);
     private final FDv2ProtocolHandler protocolHandler = new FDv2ProtocolHandler();
+    private final RetryDelayStrategy normalDelay;
+    private final ServerDirectedDelay serverDirectedDelay = new ServerDirectedDelay();
 
     // closeLock guards: closed and the eventSource assignment in startStream.
     private final Object closeLock = new Object();
@@ -155,6 +157,9 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         this.failures = failures;
         this.logger = logger;
         this.diagnosticStore = diagnosticStore;
+        this.normalDelay = RetryDelayStrategy.defaultStrategy()
+                .initialDelay(initialReconnectDelayMillis, TimeUnit.MILLISECONDS)
+                .maxDelay(MAX_RECONNECT_TIME_MS, TimeUnit.MILLISECONDS);
     }
 
     @Override
@@ -226,9 +231,9 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         }
 
         EventSource es = new EventSource.Builder(connectStrategy)
-                .retryDelayStrategy(RetryDelayStrategy.defaultStrategy()
-                        .initialDelay(initialReconnectDelayMillis, TimeUnit.MILLISECONDS)
-                        .maxDelay(MAX_RECONNECT_TIME_MS, TimeUnit.MILLISECONDS))
+                // Both are registered, so that activateRetryDelay can switch between them; the first is the default.
+                .retryDelayStrategy(normalDelay)
+                .retryDelayStrategy(serverDirectedDelay)
                 .errorStrategy(ErrorStrategy.alwaysContinue())
                 .build();
 
@@ -501,13 +506,16 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
             }
             int code = httpError.getCode();
             boolean recoverable = HttpStatusCodes.isHttpErrorRecoverable(code);
+            Long retryAfter = httpError.getHeaders() == null ? null
+                    : RetryAfter.parseMillis(httpError.getHeaders().value(RetryAfter.HEADER), System.currentTimeMillis());
             Exception failure = failures.invalidResponseCode(
                     "Unexpected response code from stream", t, code, recoverable);
 
             if (!recoverable) {
                 logger.error("Encountered non-retriable error: {}. Aborting connection to stream. Verify correct Mobile Key and Stream URI", code);
                 shutdownFuture.set(withFallbackTtl(SourceResult.<F>status(
-                        SourceResult.Status.terminalError(failure), fdv1Fallback), fallbackTtl));
+                        SourceResult.Status.terminalError(failure), fdv1Fallback), fallbackTtl)
+                        .withRetryAfterMillis(retryAfter));
                 EventSource es;
                 synchronized (closeLock) {
                     closed = true;
@@ -526,15 +534,52 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
             } else {
                 logger.warn("Stream received HTTP error {}; will retry", code);
                 streamStarted = System.currentTimeMillis();
-                resultQueue.put(withFallbackTtl(SourceResult.<F>status(SourceResult.Status.interrupted(failure), fdv1Fallback), fallbackTtl));
+                resultQueue.put(withFallbackTtl(SourceResult.<F>status(SourceResult.Status.interrupted(failure), fdv1Fallback), fallbackTtl)
+                        .withRetryAfterMillis(retryAfter));
+                // The next reconnect waits for the server's Retry-After, if it sent one, by up to an hour.
+                activateRetryDelay(retryAfter);
             }
         } else {
             LogHelpers.logExceptionAtWarnLevel(logger, t, "Stream network error");
+            activateRetryDelay(null);
             streamStarted = System.currentTimeMillis();
             resultQueue.put(withFallbackTtl(SourceResult.<F>status(
                     SourceResult.Status.interrupted(
                             failures.failure("Stream network error", t, SourceFailures.Kind.NETWORK_FAILURE)),
                     fdv1Fallback), fallbackTtl));
+        }
+    }
+
+    /**
+     * Makes the next reconnect wait for the server's {@code Retry-After}, or go back to the normal backoff.
+     *
+     * @param retryAfterMillis the server's wait, or null for the normal backoff
+     */
+    private void activateRetryDelay(Long retryAfterMillis) {
+        EventSource es = eventSource;
+        if (es == null) {
+            return;
+        }
+        if (retryAfterMillis != null) {
+            serverDirectedDelay.delayMillis = Math.min(retryAfterMillis, RetryAfter.MAX_SERVER_DIRECTED_DELAY_MILLIS);
+            es.activateRetryDelayStrategy(serverDirectedDelay);
+        } else {
+            es.activateRetryDelayStrategy(normalDelay);
+        }
+    }
+
+    /** A fixed reconnect delay, set from a {@code Retry-After}. */
+    private static final class ServerDirectedDelay extends RetryDelayStrategy {
+        volatile long delayMillis;
+
+        @Override
+        public long getDelayMillis() {
+            return delayMillis;
+        }
+
+        @Override
+        public RetryDelayStrategy getNext() {
+            return this;
         }
     }
 

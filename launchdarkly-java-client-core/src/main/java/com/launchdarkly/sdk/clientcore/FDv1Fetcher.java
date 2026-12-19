@@ -21,10 +21,19 @@ public interface FDv1Fetcher extends Closeable {
         }
 
         /**
+         * @param error            the failure; an HTTP status error is one that
+         *                         {@link SourceFailures#responseCodeOf} knows
+         * @param retryAfterMillis the wait from the response's {@code Retry-After}, or null
+         */
+        void onError(Throwable error, Long retryAfterMillis);
+
+        /**
          * @param error the failure; an HTTP status error is one that {@link SourceFailures#responseCodeOf}
          *              knows
          */
-        void onError(Throwable error);
+        default void onError(Throwable error) {
+            onError(error, null);
+        }
     }
 
     void fetch(Callback callback);

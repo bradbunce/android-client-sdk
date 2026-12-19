@@ -5,6 +5,7 @@ import com.launchdarkly.sdk.fdv2.SourceResultType;
 import com.launchdarkly.sdk.fdv2.SourceSignal;
 
 import java.io.IOException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -31,12 +32,14 @@ public class FDv2PollingSynchronizer<F> implements Synchronizer<F> {
     private final LDLogger logger;
     private final AsyncQueue<SourceResult<F>> resultQueue = new AsyncQueue<>();
     private final AwaitFuture<SourceResult<F>> shutdownFuture = new AwaitFuture<>();
+    private final ScheduledExecutorService executor;
+    private final long pollIntervalMillis;
     private volatile ScheduledFuture<?> scheduledTask;
     private final Object taskLock = new Object();
 
     /**
-     * Only {@link #pollAndEnqueue()} reads or writes this. {@code scheduleWithFixedDelay} never starts a run
-     * of it before the previous run has finished.
+     * Only {@link #pollAndEnqueue()} reads or writes this. Each poll schedules the next, so runs never
+     * overlap.
      */
     private int consecutiveSuccessfulPolls = 0;
 
@@ -54,13 +57,15 @@ public class FDv2PollingSynchronizer<F> implements Synchronizer<F> {
         this.codec = codec;
         this.failures = failures;
         this.logger = logger;
+        this.executor = executor;
+        this.pollIntervalMillis = pollIntervalMillis;
         synchronized (taskLock) {
-            scheduledTask = executor.scheduleWithFixedDelay(this::pollAndEnqueue, initialDelayMillis,
-                    pollIntervalMillis, TimeUnit.MILLISECONDS);
+            scheduledTask = executor.schedule(this::pollAndEnqueue, initialDelayMillis, TimeUnit.MILLISECONDS);
         }
     }
 
     private void pollAndEnqueue() {
+        long nextDelayMillis = pollIntervalMillis;
         try {
             SourceResult<F> result = FDv2Polling.doPoll(requestor, codec, failures, logger,
                     selectorSource.getSelector(), false);
@@ -89,12 +94,29 @@ public class FDv2PollingSynchronizer<F> implements Synchronizer<F> {
                 }
             }
             resultQueue.put(result);
+            // A failure's Retry-After can push the next poll back, by up to an hour (DATASYSTEM 1.2.12.5).
+            nextDelayMillis = RetryAfter.atLeast(pollIntervalMillis, result.getRetryAfterMillis());
         } catch (RuntimeException e) {
             // An exception must not escape: the executor would cancel the task silently, ending every later
             // poll with no error reported. The consumer hears of it as an interruption.
             LogHelpers.logExceptionAtErrorLevel(logger, e, "Unexpected exception in polling synchronizer task");
             consecutiveSuccessfulPolls = 0;
             resultQueue.put(SourceResult.<F>status(SourceResult.Status.interrupted(e), false));
+        }
+        scheduleNextPoll(nextDelayMillis);
+    }
+
+    /** Schedules the next poll, unless the synchronizer was closed or ended. */
+    private void scheduleNextPoll(long delayMillis) {
+        synchronized (taskLock) {
+            if (scheduledTask == null) {
+                return;
+            }
+            try {
+                scheduledTask = executor.schedule(this::pollAndEnqueue, delayMillis, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException e) {
+                scheduledTask = null;
+            }
         }
     }
 

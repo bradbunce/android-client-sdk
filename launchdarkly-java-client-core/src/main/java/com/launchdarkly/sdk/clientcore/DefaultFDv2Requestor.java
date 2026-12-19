@@ -204,7 +204,9 @@ public class DefaultFDv2Requestor implements FDv2Requestor {
                 } else {
                     logger.warn("Polling request failed with HTTP {}", code);
                 }
-                future.set(FDv2PayloadResponse.failure(code, fdv1Fallback).withHeaders(environmentId, fallbackTtl));
+                future.set(FDv2PayloadResponse.failure(code, fdv1Fallback).withHeaders(environmentId, fallbackTtl)
+                        .withRetryAfterMillis(RetryAfter.parseMillis(response.header(RetryAfter.HEADER),
+                                System.currentTimeMillis())));
                 return;
             }
 

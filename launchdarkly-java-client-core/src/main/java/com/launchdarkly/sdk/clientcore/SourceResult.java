@@ -69,29 +69,32 @@ public final class SourceResult<F> {
     private final boolean fdv1Fallback;
     private final boolean resetThresholdMet;
     private final Long fdv1FallbackTtlMillis;
+    private final Long retryAfterMillis;
 
     private SourceResult(SourceResultType resultType, ChangeSet<Map<String, F>> changeSet, Status status,
-                         boolean fdv1Fallback, boolean resetThresholdMet, Long fdv1FallbackTtlMillis) {
+                         boolean fdv1Fallback, boolean resetThresholdMet, Long fdv1FallbackTtlMillis,
+                         Long retryAfterMillis) {
         this.resultType = resultType;
         this.changeSet = changeSet;
         this.status = status;
         this.fdv1Fallback = fdv1Fallback;
         this.resetThresholdMet = resetThresholdMet;
         this.fdv1FallbackTtlMillis = fdv1FallbackTtlMillis;
+        this.retryAfterMillis = retryAfterMillis;
     }
 
     /**
      * @param fdv1Fallback whether the service asked the SDK to fall back to FDv1
      */
     public static <F> SourceResult<F> changeSet(ChangeSet<Map<String, F>> changeSet, boolean fdv1Fallback) {
-        return new SourceResult<>(SourceResultType.CHANGE_SET, changeSet, null, fdv1Fallback, false, null);
+        return new SourceResult<>(SourceResultType.CHANGE_SET, changeSet, null, fdv1Fallback, false, null, null);
     }
 
     /**
      * @param fdv1Fallback whether the service asked the SDK to fall back to FDv1
      */
     public static <F> SourceResult<F> status(Status status, boolean fdv1Fallback) {
-        return new SourceResult<>(SourceResultType.STATUS, null, status, fdv1Fallback, false, null);
+        return new SourceResult<>(SourceResultType.STATUS, null, status, fdv1Fallback, false, null, null);
     }
 
     /**
@@ -99,7 +102,7 @@ public final class SourceResult<F> {
      */
     public static <F> SourceResult<F> of(SourceResultType resultType, ChangeSet<Map<String, F>> changeSet,
                                          Status status, boolean fdv1Fallback, boolean resetThresholdMet) {
-        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, resetThresholdMet, null);
+        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, resetThresholdMet, null, null);
     }
 
     public SourceResultType getResultType() {
@@ -134,9 +137,32 @@ public final class SourceResult<F> {
         return fdv1FallbackTtlMillis;
     }
 
+    /**
+     * The wait the server asked for with {@code Retry-After} on a failure.
+     *
+     * @return the wait in milliseconds, or null if it asked for none
+     */
+    public Long getRetryAfterMillis() {
+        return retryAfterMillis;
+    }
+
+    /**
+     * This result with the server's {@code Retry-After}.
+     *
+     * @param retryAfterMillis the wait from {@link RetryAfter#parseMillis}, or null
+     */
+    public SourceResult<F> withRetryAfterMillis(Long retryAfterMillis) {
+        if (retryAfterMillis == null && this.retryAfterMillis == null) {
+            return this;
+        }
+        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, resetThresholdMet,
+                fdv1FallbackTtlMillis, retryAfterMillis);
+    }
+
     /** This result, marked as meeting the reset threshold. */
     public SourceResult<F> withResetThresholdMet() {
-        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, true, fdv1FallbackTtlMillis);
+        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, true, fdv1FallbackTtlMillis,
+                retryAfterMillis);
     }
 
     /**
@@ -148,6 +174,7 @@ public final class SourceResult<F> {
         if (ttlMillis == null && fdv1FallbackTtlMillis == null) {
             return this;
         }
-        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, resetThresholdMet, ttlMillis);
+        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, resetThresholdMet, ttlMillis,
+                retryAfterMillis);
     }
 }

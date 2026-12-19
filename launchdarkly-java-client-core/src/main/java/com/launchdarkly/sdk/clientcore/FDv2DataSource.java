@@ -576,14 +576,16 @@ public class FDv2DataSource<F> {
     /**
      * Computes the park delay for a synchronizer.
      *
-     * @param parkCount park count of the synchronizer, including current failure; must be 1 or greater
+     * @param parkCount        park count of the synchronizer, including current failure; must be 1 or greater
+     * @param retryAfterMillis the server's {@code Retry-After} with the failure, or null
      * @return the park delay, in milliseconds
      */
-    private long parkDelayMillis(int parkCount) {
+    private long parkDelayMillis(int parkCount, Long retryAfterMillis) {
         double delayMillis = Math.min(
                 parkInitialDelayMillis * Math.pow(2, parkCount - 1),
                 parkMaxDelayMillis);
-        return jittered((long) delayMillis);
+        // A Retry-After can lengthen the park, by up to an hour (DATASYSTEM 1.2.15.1).
+        return RetryAfter.atLeast(jittered((long) delayMillis), retryAfterMillis);
     }
 
     /**
@@ -591,9 +593,11 @@ public class FDv2DataSource<F> {
      *
      * @param synchronizerName the name of the active synchronizer, or null if it failed to build
      * @param error            the error that caused the park
+     * @param retryAfterMillis the server's {@code Retry-After} with the error, or null
      */
-    private void parkActiveSynchronizer(String synchronizerName, Throwable error) {
-        long parkDelayMillis = parkDelayMillis(sourceManager.incrementCurrentSynchronizerParkCount());
+    private void parkActiveSynchronizer(String synchronizerName, Throwable error, Long retryAfterMillis) {
+        long parkDelayMillis = parkDelayMillis(sourceManager.incrementCurrentSynchronizerParkCount(),
+                retryAfterMillis);
         sourceManager.parkCurrentSynchronizer(MonotonicTime.now().plusMillis(parkDelayMillis));
         logger.warn(
                 "{} is backing off for {}s after an unexpected error ({}).",
@@ -645,7 +649,7 @@ public class FDv2DataSource<F> {
                 synchronizer = sourceManager.getNextAvailableSynchronizerAndSetActive();
             } catch (RuntimeException e) {
                 sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, e);
-                parkActiveSynchronizer(null, e);
+                parkActiveSynchronizer(null, e, null);
                 if (!waitUnlessStopped(jittered(failoverDelayMillis), TimeUnit.MILLISECONDS)) {
                     return null;
                 }
@@ -806,7 +810,7 @@ public class FDv2DataSource<F> {
                                                 Throwable shutdownError = status.getError() != null
                                                         ? status.getError()
                                                         : failures.failure("Synchronizer shut down unexpectedly", null, SourceFailures.Kind.UNKNOWN_ERROR);
-                                                parkActiveSynchronizer(synchronizer.name(), shutdownError);
+                                                parkActiveSynchronizer(synchronizer.name(), shutdownError, result.getRetryAfterMillis());
                                                 parked = true;
                                                 running = false;
                                                 sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, shutdownError);
@@ -816,7 +820,7 @@ public class FDv2DataSource<F> {
                                                         synchronizer.name(),
                                                         status.getState()
                                                 );
-                                                parkActiveSynchronizer(synchronizer.name(), status.getError());
+                                                parkActiveSynchronizer(synchronizer.name(), status.getError(), result.getRetryAfterMillis());
                                                 parked = true;
                                                 running = false;
                                                 sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, status.getError());
@@ -916,7 +920,7 @@ public class FDv2DataSource<F> {
                                 failure.getMessage() != null ? failure.getMessage() : LogValues.exceptionSummary(failure)
                         );
                     }
-                    parkActiveSynchronizer(synchronizer.name(), failure);
+                    parkActiveSynchronizer(synchronizer.name(), failure, null);
                     parked = true;
                 } catch (InterruptedException e) {
                     sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, e);

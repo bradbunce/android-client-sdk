@@ -81,7 +81,8 @@ public final class FDv2Polling {
                     : SourceResult.<F>status(SourceResult.Status.interrupted(cause), false);
         }
 
-        SourceResult<F> result = toResult(response, codec, failures, logger, selector, oneShot);
+        SourceResult<F> result = toResult(response, codec, failures, logger, selector, oneShot)
+                .withRetryAfterMillis(response.getRetryAfterMillis());
         return response.isFdv1Fallback() ? result.withFdv1FallbackTtlMillis(response.getFdv1FallbackTtlMillis()) : result;
     }
 

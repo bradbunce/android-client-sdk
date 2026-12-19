@@ -27,6 +27,7 @@ public interface FDv2Requestor extends Closeable {
         private final boolean fdv1Fallback;
         private final String environmentId;
         private final Long fdv1FallbackTtlMillis;
+        private final Long retryAfterMillis;
 
         private FDv2PayloadResponse(
                 List<FDv2Event> events,
@@ -34,18 +35,20 @@ public interface FDv2Requestor extends Closeable {
                 int statusCode,
                 boolean fdv1Fallback,
                 String environmentId,
-                Long fdv1FallbackTtlMillis) {
+                Long fdv1FallbackTtlMillis,
+                Long retryAfterMillis) {
             this.events = events;
             this.successful = successful;
             this.statusCode = statusCode;
             this.fdv1Fallback = fdv1Fallback;
             this.environmentId = environmentId;
             this.fdv1FallbackTtlMillis = fdv1FallbackTtlMillis;
+            this.retryAfterMillis = retryAfterMillis;
         }
 
         /** Creates a successful response with parsed events. */
         public static FDv2PayloadResponse success(List<FDv2Event> events, int statusCode, boolean fdv1Fallback) {
-            return new FDv2PayloadResponse(events, true, statusCode, fdv1Fallback, null, null);
+            return new FDv2PayloadResponse(events, true, statusCode, fdv1Fallback, null, null, null);
         }
 
         /**
@@ -53,12 +56,12 @@ public interface FDv2Requestor extends Closeable {
          * last request.
          */
         public static FDv2PayloadResponse notModified(boolean fdv1Fallback) {
-            return new FDv2PayloadResponse(null, true, 304, fdv1Fallback, null, null);
+            return new FDv2PayloadResponse(null, true, 304, fdv1Fallback, null, null, null);
         }
 
         /** Creates an unsuccessful response with the HTTP status code. */
         public static FDv2PayloadResponse failure(int statusCode, boolean fdv1Fallback) {
-            return new FDv2PayloadResponse(null, false, statusCode, fdv1Fallback, null, null);
+            return new FDv2PayloadResponse(null, false, statusCode, fdv1Fallback, null, null, null);
         }
 
         /** The parsed FDv2 events; null for 304 or unsuccessful responses. */
@@ -102,7 +105,22 @@ public interface FDv2Requestor extends Closeable {
          */
         public FDv2PayloadResponse withHeaders(String environmentId, Long fdv1FallbackTtlMillis) {
             return new FDv2PayloadResponse(events, successful, statusCode, fdv1Fallback, environmentId,
-                    fdv1FallbackTtlMillis);
+                    fdv1FallbackTtlMillis, retryAfterMillis);
+        }
+
+        /** The wait from a failure's {@code Retry-After} in milliseconds, or null. */
+        public Long getRetryAfterMillis() {
+            return retryAfterMillis;
+        }
+
+        /**
+         * This response with a failure's {@code Retry-After}.
+         *
+         * @param retryAfterMillis the wait from {@link RetryAfter#parseMillis}, or null
+         */
+        public FDv2PayloadResponse withRetryAfterMillis(Long retryAfterMillis) {
+            return new FDv2PayloadResponse(events, successful, statusCode, fdv1Fallback, environmentId,
+                    fdv1FallbackTtlMillis, retryAfterMillis);
         }
     }
 

@@ -61,7 +61,10 @@ public class DataSystemComponentsTest {
         executor.shutdownNow();
     }
 
-    /** Records the delay of the last fixed-delay task scheduled on it. */
+    /**
+     * Records the delay between runs of the last recurring task scheduled on it: a fixed-delay task's, or the
+     * delay a task that reschedules itself asks for.
+     */
     private static final class FixedDelayRecordingExecutor extends ScheduledThreadPoolExecutor {
         volatile long lastFixedDelayMillis = -1;
 
@@ -74,6 +77,24 @@ public class DataSystemComponentsTest {
                 Runnable command, long initialDelay, long delay, TimeUnit unit) {
             lastFixedDelayMillis = unit.toMillis(delay);
             return super.scheduleWithFixedDelay(command, initialDelay, delay, unit);
+        }
+
+        @Override
+        public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+            // A polling synchronizer schedules each poll after the last, so its first, immediate, poll is skipped.
+            if (delay > 0) {
+                lastFixedDelayMillis = unit.toMillis(delay);
+            }
+            return super.schedule(command, delay, unit);
+        }
+
+        /** Waits for a task to ask for the given delay between runs. */
+        long awaitFixedDelayMillis(long expected) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + 5_000;
+            while (lastFixedDelayMillis != expected && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10);
+            }
+            return lastFixedDelayMillis;
         }
     }
 
@@ -250,7 +271,7 @@ public class DataSystemComponentsTest {
                 RequestInfo req = server.getRecorder().requireRequest();
                 assertTrue("path should use the FDv1 GET endpoint with a context segment",
                         req.getPath().startsWith("/msdk/evalx/contexts/"));
-                assertEquals(600_000, executor.lastFixedDelayMillis);
+                assertEquals(600_000, executor.awaitFixedDelayMillis(600_000));
             } finally {
                 sync.close();
             }
