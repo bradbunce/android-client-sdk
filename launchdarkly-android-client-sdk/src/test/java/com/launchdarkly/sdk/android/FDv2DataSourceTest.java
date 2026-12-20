@@ -146,6 +146,16 @@ public class FDv2DataSourceTest {
         }
     }
 
+    /** Waits for the sink's last state to become the given one. */
+    private static void awaitLastState(MockComponents.MockDataSourceUpdateSink sink, DataSourceState state)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + AWAIT_TIMEOUT_SECONDS * 1000;
+        while (sink.getLastState() != state && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(state, sink.getLastState());
+    }
+
     /** Stops the data source synchronously. */
     private void stopDataSource(FDv2DataSource dataSource) throws Exception {
         AwaitableCallback<Void> cb = new AwaitableCallback<>();
@@ -661,7 +671,11 @@ public class FDv2DataSourceTest {
 
         // Start the data source with its only synchronizer.
         AwaitableCallback<Boolean> startCallback = startDataSource(dataSource);
-        assertTrue(startCallback.await(AWAIT_TIMEOUT_SECONDS * 1000));
+        // Start fails once nothing can run for now, which releases anyone waiting for data; the data source
+        // keeps running, and the restarted synchronizer's data is applied.
+        awaitExpectingError(startCallback);
+        sink.expectApply();
+        awaitLastState(sink, DataSourceState.VALID);
 
         // The parked synchronizer is built again after its unpark time, and its data initializes the data source.
         assertEquals(2, buildCount.get());
@@ -690,7 +704,11 @@ public class FDv2DataSourceTest {
 
         // Start the data source with its only synchronizer.
         AwaitableCallback<Boolean> startCallback = startDataSource(dataSource);
-        assertTrue(startCallback.await(AWAIT_TIMEOUT_SECONDS * 1000));
+        // Start fails once nothing can run for now, which releases anyone waiting for data; the data source
+        // keeps running, and the restarted synchronizer's data is applied.
+        awaitExpectingError(startCallback);
+        sink.expectApply();
+        awaitLastState(sink, DataSourceState.VALID);
 
         // The failing synchronizer is parked, and is built again after its unpark time.
         assertEquals(2, buildCount.get());
@@ -732,7 +750,11 @@ public class FDv2DataSourceTest {
 
         // Start the data source with its only synchronizer.
         AwaitableCallback<Boolean> startCallback = startDataSource(dataSource);
-        assertTrue(startCallback.await(AWAIT_TIMEOUT_SECONDS * 1000));
+        // Start fails once nothing can run for now, which releases anyone waiting for data; the data source
+        // keeps running, and the restarted synchronizer's data is applied.
+        awaitExpectingError(startCallback);
+        sink.expectApply();
+        awaitLastState(sink, DataSourceState.VALID);
 
         // The throwing synchronizer is parked, and is built again after its unpark time.
         assertEquals(2, buildCount.get());
@@ -764,7 +786,11 @@ public class FDv2DataSourceTest {
 
         // Start the data source with its only synchronizer.
         AwaitableCallback<Boolean> startCallback = startDataSource(dataSource);
-        assertTrue(startCallback.await(AWAIT_TIMEOUT_SECONDS * 1000));
+        // Start fails once nothing can run for now, which releases anyone waiting for data; the data source
+        // keeps running, and the restarted synchronizer's data is applied.
+        awaitExpectingError(startCallback);
+        sink.expectApply();
+        awaitLastState(sink, DataSourceState.VALID);
 
         // The synchronizer that failed to build is parked, and is built again after its unpark time.
         assertEquals(2, buildCount.get());
@@ -794,7 +820,11 @@ public class FDv2DataSourceTest {
 
         // Start the data source with its only synchronizer.
         AwaitableCallback<Boolean> startCallback = startDataSource(dataSource);
-        assertTrue(startCallback.await(AWAIT_TIMEOUT_SECONDS * 1000));
+        // Start fails once nothing can run for now, which releases anyone waiting for data; the data source
+        // keeps running, and the restarted synchronizer's data is applied.
+        awaitExpectingError(startCallback);
+        sink.expectApply();
+        awaitLastState(sink, DataSourceState.VALID);
 
         // The synchronizer is built again after its unpark time, and its data initializes the data source.
         assertEquals(2, buildCount.get());
@@ -2655,7 +2685,11 @@ public class FDv2DataSourceTest {
 
         // Start the data source, and wait for it to be initialized by the synchronizer.
         AwaitableCallback<Boolean> startCallback = startDataSource(dataSource);
-        assertTrue(startCallback.await(AWAIT_TIMEOUT_SECONDS * 1000));
+        // Start fails once nothing can run for now, which releases anyone waiting for data; the data source
+        // keeps running, and the restarted synchronizer's data is applied.
+        awaitExpectingError(startCallback);
+        sink.expectApply();
+        awaitLastState(sink, DataSourceState.VALID);
 
         // The data source never reported OFF, and started the synchronizer after the TTL.
         List<DataSourceState> statuses = sink.awaitStatuses(2, AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);

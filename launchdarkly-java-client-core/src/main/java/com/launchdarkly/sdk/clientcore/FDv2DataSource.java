@@ -80,6 +80,8 @@ public class FDv2DataSource<F> {
     private final long fallbackTimeoutMillis;
     private final long fallbackNotValidMillis;
     private final SelectorSource selectorSource;
+    /** The last failure that parked a synchronizer or came with a directive, for releasing start's callers. */
+    private volatile Throwable lastFailure;
     private final long recoveryTimeoutMillis;
     private final long parkInitialDelayMillis;
     private final long parkMaxDelayMillis;
@@ -645,6 +647,9 @@ public class FDv2DataSource<F> {
      * @param retryAfterMillis the server's {@code Retry-After} with the error, or null
      */
     private void parkActiveSynchronizer(String synchronizerName, Throwable error, Long retryAfterMillis) {
+        if (error != null) {
+            lastFailure = error;
+        }
         long parkDelayMillis = parkDelayMillis(sourceManager.incrementCurrentSynchronizerParkCount(),
                 retryAfterMillis);
         sourceManager.parkCurrentSynchronizer(MonotonicTime.now().plusMillis(parkDelayMillis));
@@ -674,7 +679,12 @@ public class FDv2DataSource<F> {
             logger.info(FDV1_FALLBACK_MESSAGE);
         } else {
             logger.warn("Fallback to FDv1 was requested, but no FDv1 fallback synchronizer is configured.");
+            if (error != null) {
+                lastFailure = error;
+            }
             sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, error);
+            // Nothing runs until the fallback ends (DATASYSTEM 1.6.3), so anyone waiting for data is released.
+            releaseStartCallers(error);
         }
         logger.info("FDv2 retry scheduled in {}s.", TimeUnit.MILLISECONDS.toSeconds(fallbackTtlMillis));
     }
@@ -688,6 +698,25 @@ public class FDv2DataSource<F> {
      * @param sink the sink for status updates
      * @return the active synchronizer, or null if the data source was stopped
      */
+    /**
+     * Completes a start that is still waiting, with a failure, because no data is likely to arrive soon: every
+     * synchronizer is parked, or a directive left no synchronizer running. The data source keeps running, and
+     * any data that arrives later is still applied (RETRY 1.2.1 forbids giving up).
+     *
+     * @param error the failure to report, or null for the last one seen
+     */
+    private void releaseStartCallers(Throwable error) {
+        if (startCompleted.get()) {
+            return;
+        }
+        Throwable cause = error != null ? error : lastFailure;
+        if (cause == null) {
+            cause = failures.failure("No data source can run until a parked one is retried", null,
+                    SourceFailures.Kind.UNKNOWN_ERROR);
+        }
+        tryCompleteStart(false, cause);
+    }
+
     private Synchronizer<F> buildNextAvailableSynchronizer(FDv2DataSourceSink<F> sink) {
         while (!stopCalled.get()) {
             if (sourceManager.endFDv1FallbackIfExpired()) {
@@ -729,8 +758,9 @@ public class FDv2DataSource<F> {
                 logger.warn("All synchronizers are backing off for at least {}s.",
                         Math.max(0, TimeUnit.NANOSECONDS.toSeconds(waitNanos)));
             }
-            // No synchronizer is running until the wait ends.
+            // No synchronizer is running until the wait ends, so anyone waiting for data is released.
             sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, null);
+            releaseStartCallers(null);
             if (!waitUnlessStopped(waitNanos, TimeUnit.NANOSECONDS)) {
                 return null;
             }

@@ -125,7 +125,17 @@ public class OrchestrationGapsTest {
                                               List<SourceFactory<Synchronizer<String>>> synchronizers,
                                               FDv2DataSourceSink<String> sink, long fallbackNotValidMillis,
                                               SelectorSource selectorSource) {
-        return new FDv2DataSource<>(CONTEXT, cacheInitializers, initializers, synchronizers, null, sink, executor,
+        return dataSource(cacheInitializers, initializers, synchronizers, null, sink, fallbackNotValidMillis,
+                selectorSource);
+    }
+
+    private FDv2DataSource<String> dataSource(List<SourceFactory<Initializer<String>>> cacheInitializers,
+                                              List<SourceFactory<Initializer<String>>> initializers,
+                                              List<SourceFactory<Synchronizer<String>>> synchronizers,
+                                              SourceFactory<Synchronizer<String>> fdv1,
+                                              FDv2DataSourceSink<String> sink, long fallbackNotValidMillis,
+                                              SelectorSource selectorSource) {
+        return new FDv2DataSource<>(CONTEXT, cacheInitializers, initializers, synchronizers, fdv1, sink, executor,
                 FAILURES, LOGGER, 120_000, fallbackNotValidMillis, 300_000, 60_000, 60_000, 10,
                 FDv2DataSource.DEFAULT_FDV1_FALLBACK_TTL_MILLIS, selectorSource);
     }
@@ -279,5 +289,77 @@ public class OrchestrationGapsTest {
 
         assertTrue(start.done.await(5, TimeUnit.SECONDS));
         assertTrue(start.success);
+    }
+
+    // -- releasing start's callers when no data is coming soon --
+
+    private static SourceResult<String> unexpected(String message) {
+        return SourceResult.status(SourceResult.Status.terminalError(new Exception(message)), false);
+    }
+
+    private static SourceResult<String> directive() {
+        return SourceResult.status(SourceResult.Status.interrupted(new Exception("directed to FDv1")), true);
+    }
+
+    @Test
+    public void startFailsOnceEverySynchronizerIsParked() throws Exception {
+        RecordingSink sink = new RecordingSink();
+        // The only synchronizer fails for good and is parked for a minute.
+        StartResult start = start(dataSource(none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(
+                        () -> new QueuedSynchronizer(unexpected("HTTP 401"))),
+                sink, 10_000, NO_BASIS));
+
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertFalse(start.success);
+        assertEquals("HTTP 401", start.error.getMessage());
+        // The data source keeps running: it is interrupted, not off.
+        assertFalse(sink.statuses.contains(FDv2DataSourceSink.State.OFF));
+    }
+
+    @Test
+    public void startWaitsWhileAnotherSynchronizerCanRun() throws Exception {
+        StartResult start = start(dataSource(none(), none(),
+                Arrays.<SourceFactory<Synchronizer<String>>>asList(
+                        () -> new QueuedSynchronizer(unexpected("HTTP 401")), QueuedSynchronizer::new),
+                new RecordingSink(), 10_000, NO_BASIS));
+
+        assertFalse(start.done.await(500, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    public void startFailsOnADirectiveWithNoFDv1FallbackConfigured() throws Exception {
+        StartResult start = start(dataSource(none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(
+                        () -> new QueuedSynchronizer(directive())),
+                new RecordingSink(), 10_000, NO_BASIS));
+
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertFalse(start.success);
+        assertEquals("directed to FDv1", start.error.getMessage());
+    }
+
+    @Test
+    public void startFailsWhenTheFDv1FallbackIsParked() throws Exception {
+        AtomicLong fdv1Builds = new AtomicLong();
+        AtomicLong fdv2Builds = new AtomicLong();
+        StartResult start = start(dataSource(none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(() -> {
+                    fdv2Builds.incrementAndGet();
+                    return new QueuedSynchronizer(directive());
+                }),
+                () -> {
+                    fdv1Builds.incrementAndGet();
+                    return new QueuedSynchronizer(unexpected("FDv1 HTTP 401"));
+                },
+                new RecordingSink(), 10_000, NO_BASIS));
+
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertFalse(start.success);
+        assertEquals("FDv1 HTTP 401", start.error.getMessage());
+        // While the FDv1 fallback is parked, nothing else runs (DATASYSTEM 1.6.7.1).
+        Thread.sleep(300);
+        assertEquals(1, fdv1Builds.get());
+        assertEquals(1, fdv2Builds.get());
     }
 }
