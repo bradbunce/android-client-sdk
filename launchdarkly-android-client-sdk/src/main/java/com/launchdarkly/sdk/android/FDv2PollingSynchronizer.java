@@ -1,11 +1,13 @@
 package com.launchdarkly.sdk.android;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.sdk.android.DataModel.Flag;
 import com.launchdarkly.sdk.android.subsystems.FDv2SourceResult;
 import com.launchdarkly.sdk.android.subsystems.Synchronizer;
+import com.launchdarkly.sdk.clientcore.PollTimes;
 
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -31,9 +33,24 @@ final class FDv2PollingSynchronizer implements Synchronizer, CoreBacked.CoreSync
             long initialDelayMillis,
             long pollIntervalMillis,
             @NonNull LDLogger logger) {
+        this(requestor, selectorSource, executor, initialDelayMillis, pollIntervalMillis, logger, null);
+    }
+
+    /**
+     * @param pollTime the context's poll time, shared with the SDK's other polling sources for rate limiting
+     *                 (CONNMODE 3.1.1); or null for none
+     */
+    FDv2PollingSynchronizer(
+            @NonNull FDv2Requestor requestor,
+            @NonNull SelectorSource selectorSource,
+            @NonNull ScheduledExecutorService executor,
+            long initialDelayMillis,
+            long pollIntervalMillis,
+            @NonNull LDLogger logger,
+            @Nullable PollTimes.ForContext pollTime) {
         this.core = new com.launchdarkly.sdk.clientcore.FDv2PollingSynchronizer<>(requestor, selectorSource,
                 executor, initialDelayMillis, pollIntervalMillis, AndroidFlagCodec.INSTANCE,
-                AndroidSourceFailures.INSTANCE, logger);
+                AndroidSourceFailures.INSTANCE, logger, pollTime);
     }
 
     @Override

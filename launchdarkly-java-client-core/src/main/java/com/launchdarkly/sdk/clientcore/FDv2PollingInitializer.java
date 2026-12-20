@@ -23,12 +23,26 @@ public class FDv2PollingInitializer<F> implements Initializer<F> {
     private final SourceFailures failures;
     private final LDLogger logger;
     private final AwaitFuture<SourceResult<F>> shutdownFuture = new AwaitFuture<>();
+    private final PollTimes.ForContext pollTime;
 
     /**
      * @param executor runs the poll on a background thread
      */
     public FDv2PollingInitializer(FDv2Requestor requestor, SelectorSource selectorSource, Executor executor,
                                   FlagCodec<F> codec, SourceFailures failures, LDLogger logger) {
+        this(requestor, selectorSource, executor, codec, failures, logger, null);
+    }
+
+    /**
+     * Like the other constructor, recording its poll, so that a polling synchronizer started after it waits one
+     * poll interval before its first poll (CONNMODE 3.1.1).
+     *
+     * @param pollTime the context's poll time, shared with the SDK's other polling sources; or null
+     */
+    public FDv2PollingInitializer(FDv2Requestor requestor, SelectorSource selectorSource, Executor executor,
+                                  FlagCodec<F> codec, SourceFailures failures, LDLogger logger,
+                                  PollTimes.ForContext pollTime) {
+        this.pollTime = pollTime;
         this.requestor = requestor;
         this.selectorSource = selectorSource;
         this.executor = executor;
@@ -42,6 +56,9 @@ public class FDv2PollingInitializer<F> implements Initializer<F> {
         final AwaitFuture<SourceResult<F>> pollFuture = new AwaitFuture<>();
         executor.execute(() -> {
             try {
+                if (pollTime != null) {
+                    pollTime.record(System.currentTimeMillis());
+                }
                 pollFuture.set(FDv2Polling.doPoll(requestor, codec, failures, logger,
                         selectorSource.getSelector(), true));
             } catch (RuntimeException e) {

@@ -1,6 +1,7 @@
 package com.launchdarkly.sdk.android;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.sdk.android.DataModel.Flag;
@@ -26,8 +27,21 @@ final class FDv2PollingInitializer implements Initializer, CoreBacked.CoreInitia
             @NonNull SelectorSource selectorSource,
             @NonNull Executor executor,
             @NonNull LDLogger logger) {
+        this(requestor, selectorSource, executor, logger, null);
+    }
+
+    /**
+     * @param pollTime the context's poll time, shared with the SDK's other polling sources for rate limiting
+     *                 (CONNMODE 3.1.1); or null for none
+     */
+    FDv2PollingInitializer(
+            @NonNull FDv2Requestor requestor,
+            @NonNull SelectorSource selectorSource,
+            @NonNull Executor executor,
+            @NonNull LDLogger logger,
+            @Nullable com.launchdarkly.sdk.clientcore.PollTimes.ForContext pollTime) {
         this.core = new com.launchdarkly.sdk.clientcore.FDv2PollingInitializer<>(requestor, selectorSource,
-                executor, AndroidFlagCodec.INSTANCE, AndroidSourceFailures.INSTANCE, logger);
+                executor, AndroidFlagCodec.INSTANCE, AndroidSourceFailures.INSTANCE, logger, pollTime);
     }
 
     @Override

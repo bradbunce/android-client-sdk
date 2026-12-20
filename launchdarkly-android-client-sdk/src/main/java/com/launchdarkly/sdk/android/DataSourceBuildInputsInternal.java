@@ -8,6 +8,7 @@ import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.android.interfaces.ServiceEndpoints;
 import com.launchdarkly.sdk.android.subsystems.DataSourceBuildInputs;
 import com.launchdarkly.sdk.android.subsystems.HttpConfiguration;
+import com.launchdarkly.sdk.clientcore.PollTimes;
 
 import java.io.File;
 import java.util.concurrent.ScheduledExecutorService;
@@ -29,6 +30,8 @@ final class DataSourceBuildInputsInternal extends DataSourceBuildInputs {
 
     @Nullable
     private final PersistentDataStoreWrapper.ReadOnlyPerEnvironmentData perEnvironmentData;
+    @Nullable
+    private final PollTimes pollTimes;
 
     DataSourceBuildInputsInternal(
             LDContext evaluationContext,
@@ -41,9 +44,37 @@ final class DataSourceBuildInputsInternal extends DataSourceBuildInputs {
             LDLogger baseLogger,
             @Nullable PersistentDataStoreWrapper.ReadOnlyPerEnvironmentData perEnvironmentData
     ) {
+        this(evaluationContext, serviceEndpoints, http, evaluationReasons, selectorSource, sharedExecutor, cacheDir,
+                baseLogger, perEnvironmentData, null);
+    }
+
+    DataSourceBuildInputsInternal(
+            LDContext evaluationContext,
+            ServiceEndpoints serviceEndpoints,
+            HttpConfiguration http,
+            boolean evaluationReasons,
+            SelectorSource selectorSource,
+            ScheduledExecutorService sharedExecutor,
+            @NonNull File cacheDir,
+            LDLogger baseLogger,
+            @Nullable PersistentDataStoreWrapper.ReadOnlyPerEnvironmentData perEnvironmentData,
+            @Nullable PollTimes pollTimes
+    ) {
         super(evaluationContext, serviceEndpoints, http, evaluationReasons,
                 selectorSource, sharedExecutor, cacheDir, baseLogger);
         this.perEnvironmentData = perEnvironmentData;
+        this.pollTimes = pollTimes;
+    }
+
+    /**
+     * The poll time of the context being built for, for rate limiting polls across the SDK's polling sources
+     * (CONNMODE 3.1.1).
+     *
+     * @return the poll time, or null if these inputs carry no poll times
+     */
+    @Nullable
+    PollTimes.ForContext getPollTime() {
+        return pollTimes == null ? null : pollTimes.forContext(getEvaluationContext());
     }
 
     /**

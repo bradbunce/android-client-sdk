@@ -34,6 +34,7 @@ public class FDv2PollingSynchronizer<F> implements Synchronizer<F> {
     private final AwaitFuture<SourceResult<F>> shutdownFuture = new AwaitFuture<>();
     private final ScheduledExecutorService executor;
     private final long pollIntervalMillis;
+    private final PollTimes.ForContext pollTime;
     private volatile ScheduledFuture<?> scheduledTask;
     private final Object taskLock = new Object();
 
@@ -52,6 +53,21 @@ public class FDv2PollingSynchronizer<F> implements Synchronizer<F> {
                                    ScheduledExecutorService executor, long initialDelayMillis,
                                    long pollIntervalMillis, FlagCodec<F> codec, SourceFailures failures,
                                    LDLogger logger) {
+        this(requestor, selectorSource, executor, initialDelayMillis, pollIntervalMillis, codec, failures, logger,
+                null);
+    }
+
+    /**
+     * Like the other constructor, with rate limiting (CONNMODE 3.1.1): the first poll also waits until one poll
+     * interval has passed since the last poll for this context, by any source.
+     *
+     * @param pollTime the context's poll time, shared with the SDK's other polling sources; or null for no rate
+     *                 limiting
+     */
+    public FDv2PollingSynchronizer(FDv2Requestor requestor, SelectorSource selectorSource,
+                                   ScheduledExecutorService executor, long initialDelayMillis,
+                                   long pollIntervalMillis, FlagCodec<F> codec, SourceFailures failures,
+                                   LDLogger logger, PollTimes.ForContext pollTime) {
         this.requestor = requestor;
         this.selectorSource = selectorSource;
         this.codec = codec;
@@ -59,14 +75,26 @@ public class FDv2PollingSynchronizer<F> implements Synchronizer<F> {
         this.logger = logger;
         this.executor = executor;
         this.pollIntervalMillis = pollIntervalMillis;
+        this.pollTime = pollTime;
+        long firstDelayMillis = initialDelayMillis;
+        if (pollTime != null) {
+            long rateLimitMillis = pollTime.delayBeforePollMillis(pollIntervalMillis, System.currentTimeMillis());
+            if (rateLimitMillis > firstDelayMillis) {
+                logger.debug("Polled this context recently; the first poll waits {} ms", rateLimitMillis);
+                firstDelayMillis = rateLimitMillis;
+            }
+        }
         synchronized (taskLock) {
-            scheduledTask = executor.schedule(this::pollAndEnqueue, initialDelayMillis, TimeUnit.MILLISECONDS);
+            scheduledTask = executor.schedule(this::pollAndEnqueue, firstDelayMillis, TimeUnit.MILLISECONDS);
         }
     }
 
     private void pollAndEnqueue() {
         long nextDelayMillis = pollIntervalMillis;
         try {
+            if (pollTime != null) {
+                pollTime.record(System.currentTimeMillis());
+            }
             SourceResult<F> result = FDv2Polling.doPoll(requestor, codec, failures, logger,
                     selectorSource.getSelector(), false);
             if (result.getResultType() == SourceResultType.CHANGE_SET) {

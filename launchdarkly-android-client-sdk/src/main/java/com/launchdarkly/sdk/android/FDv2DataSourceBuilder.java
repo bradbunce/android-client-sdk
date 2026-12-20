@@ -38,6 +38,8 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
     private ConnectionMode activeMode;
     private boolean includeInitializers = true; // start with initializers
     private ScheduledExecutorService sharedExecutor;
+    /** The last poll for each context, kept across rebuilds so polling is rate limited (CONNMODE 3.1.1). */
+    private final com.launchdarkly.sdk.clientcore.PollTimes pollTimes = new com.launchdarkly.sdk.clientcore.PollTimes();
 
     // The useReport warning logs once per builder; build runs again on every
     // connection mode switch.
@@ -182,7 +184,8 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
                 sharedExecutor,
                 impl.getPlatformState().getCacheDir(),
                 clientContext.getBaseLogger(),
-                impl.getPerEnvironmentDataIfAvailable()
+                impl.getPerEnvironmentDataIfAvailable(),
+                pollTimes
         );
     }
 

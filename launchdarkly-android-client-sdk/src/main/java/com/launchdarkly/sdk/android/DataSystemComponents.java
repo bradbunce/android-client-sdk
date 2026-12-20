@@ -76,7 +76,8 @@ public abstract class DataSystemComponents {
                     : inputs.getServiceEndpoints();
             FDv2Requestor requestor = makePollingRequestor(inputs, endpoints, httpProps);
             return new FDv2PollingInitializer(requestor, inputs.getSelectorSource(),
-                    inputs.getSharedExecutor(), inputs.getBaseLogger());
+                    inputs.getSharedExecutor(), inputs.getBaseLogger(),
+                    DataSourceBuildInputsInternal.get(inputs).getPollTime());
         }
     }
 
@@ -104,9 +105,11 @@ public abstract class DataSystemComponents {
                     ? serviceEndpointsOverride
                     : inputs.getServiceEndpoints();
             FDv2Requestor requestor = makePollingRequestor(inputs, endpoints, httpProps);
+            // Rate limited across the SDK's polling sources (CONNMODE 3.1.1).
             return new FDv2PollingSynchronizer(requestor, inputs.getSelectorSource(),
                     inputs.getSharedExecutor(),
-                    0, pollIntervalMillis, inputs.getBaseLogger());
+                    0, pollIntervalMillis, inputs.getBaseLogger(),
+                    DataSourceBuildInputsInternal.get(inputs).getPollTime());
         }
     }
 
