@@ -22,6 +22,17 @@ public interface FDv2DataSourceSink<F> {
         OFF
     }
 
+    /**
+     * Applies a change set to the SDK's store. The store also keeps the selector, which the sources read through a
+     * {@link SelectorSource}, so the SDK must replace it with the change set's selector, even an empty one: a
+     * payload without a selector, such as FDv1 data, discards the selector held (CSFDV2 3.2.1). Because the
+     * selector lives in the store, it survives the data source: an SDK switching connection modes with a selector
+     * held builds the next data source without initializers (CONNMODE 2.0.1), and its synchronizers send that
+     * selector as their basis.
+     *
+     * @param context   the context the change set is for
+     * @param changeSet the change set; a delta or an up-to-date response is applied only when a basis is held
+     */
     void apply(LDContext context, ChangeSet<Map<String, F>> changeSet);
 
     /**
