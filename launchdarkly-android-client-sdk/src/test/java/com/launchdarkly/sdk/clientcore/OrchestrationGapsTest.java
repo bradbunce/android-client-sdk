@@ -12,6 +12,7 @@ import com.launchdarkly.sdk.clientcore.FDv2ServerHeadersTest.QueuedSynchronizer;
 import com.launchdarkly.sdk.fdv2.ChangeSet;
 import com.launchdarkly.sdk.fdv2.ChangeSetType;
 import com.launchdarkly.sdk.fdv2.Selector;
+import com.launchdarkly.sdk.fdv2.SourceSignal;
 
 import org.junit.After;
 import org.junit.Rule;
@@ -361,5 +362,91 @@ public class OrchestrationGapsTest {
         Thread.sleep(300);
         assertEquals(1, fdv1Builds.get());
         assertEquals(1, fdv2Builds.get());
+    }
+
+    // -- the FDv1 fallback: a directive on its responses, and its park and restart (DATASYSTEM 1.6.4.6, 1.6.7) --
+
+    private static FDv1Fetcher fetcher(java.util.function.Consumer<FDv1Fetcher.Callback> onFetch) {
+        return new FDv1Fetcher() {
+            @Override
+            public void fetch(Callback callback) {
+                onFetch.accept(callback);
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+    }
+
+    @Test
+    public void theFDv1SynchronizerReportsADirectiveOnItsResponses() throws Exception {
+        FDv1PollingSynchronizer<String> success = new FDv1PollingSynchronizer<>(
+                fetcher(cb -> cb.onSuccess("{}", "env", true, 120_000L)), executor, 0, 60_000,
+                FDv2ServerHeadersTest.CODEC, FAILURES, LOGGER);
+        FDv1PollingSynchronizer<String> failure = new FDv1PollingSynchronizer<>(
+                fetcher(cb -> cb.onError(new java.io.IOException("reset"), null, true, null)), executor, 0, 60_000,
+                FDv2ServerHeadersTest.CODEC, FAILURES, LOGGER);
+        try {
+            SourceResult<String> withData = success.next().get(5, TimeUnit.SECONDS);
+            assertTrue(withData.isFdv1Fallback());
+            assertEquals(Long.valueOf(120_000), withData.getFdv1FallbackTtlMillis());
+            assertEquals(ChangeSetType.Full, withData.getChangeSet().getType());
+
+            SourceResult<String> withError = failure.next().get(5, TimeUnit.SECONDS);
+            assertTrue(withError.isFdv1Fallback());
+            assertEquals(SourceSignal.INTERRUPTED, withError.getStatus().getState());
+        } finally {
+            success.close();
+            failure.close();
+        }
+    }
+
+    @Test
+    public void aDirectiveOnAnFDv1ResponseRenewsTheTtlWithoutRestartingFDv1() throws Exception {
+        AtomicLong fdv2Builds = new AtomicLong();
+        AtomicLong fdv1Builds = new AtomicLong();
+        CountDownLatch fdv2Retried = new CountDownLatch(1);
+        // FDv2 directs a fallback with the default TTL of an hour; FDv1's response shortens it to 300 ms.
+        start(dataSource(none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(() -> {
+                    if (fdv2Builds.incrementAndGet() == 2) {
+                        fdv2Retried.countDown();
+                    }
+                    return new QueuedSynchronizer(directive());
+                }),
+                () -> {
+                    fdv1Builds.incrementAndGet();
+                    return new QueuedSynchronizer(
+                            SourceResult.changeSet(full(false), true).withFdv1FallbackTtlMillis(300L));
+                },
+                new RecordingSink(), 10_000, NO_BASIS));
+
+        assertTrue(fdv2Retried.await(5, TimeUnit.SECONDS));
+        assertEquals(1, fdv1Builds.get());
+    }
+
+    @Test
+    public void aParkedFDv1FallbackRestartsWhenItUnparks() throws Exception {
+        AtomicLong fdv1Builds = new AtomicLong();
+        CountDownLatch restarted = new CountDownLatch(1);
+        RecordingSink sink = new RecordingSink();
+        FDv2DataSource<String> dataSource = new FDv2DataSource<>(CONTEXT, none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(
+                        () -> new QueuedSynchronizer(directive())),
+                () -> {
+                    if (fdv1Builds.incrementAndGet() == 1) {
+                        return new QueuedSynchronizer(unexpected("FDv1 HTTP 401"));
+                    }
+                    restarted.countDown();
+                    return new QueuedSynchronizer(result(full(false)));
+                },
+                sink, executor, FAILURES, LOGGER, 120_000, 10_000, 300_000,
+                /* parkInitialDelayMillis= */ 100, 1_000, 10, FDv2DataSource.DEFAULT_FDV1_FALLBACK_TTL_MILLIS,
+                NO_BASIS);
+        start(dataSource);
+
+        assertTrue(restarted.await(5, TimeUnit.SECONDS));
+        assertEquals(ChangeSetType.Full, sink.applied.poll(5, TimeUnit.SECONDS));
     }
 }

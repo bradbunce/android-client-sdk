@@ -136,48 +136,30 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
 
         fetcher.fetch(new FDv1Fetcher.Callback() {
             @Override
-            public void onSuccess(String json, String environmentId) {
+            public void onSuccess(String json, String environmentId, boolean fdv1Fallback,
+                                  Long fdv1FallbackTtlMillis) {
                 try {
                     logger.debug("FDv1 fallback polling response received");
                     Map<String, F> flags = codec.fromFDv1Flags(json);
                     ChangeSet<Map<String, F>> changeSet = new ChangeSet<>(
                             ChangeSetType.Full, Selector.EMPTY, flags, environmentId, true);
-                    resultFuture.set(SourceResult.changeSet(changeSet, false));
+                    // A directive on an FDv1 response renews the fallback's TTL (DATASYSTEM 1.6.4.6).
+                    resultFuture.set(SourceResult.changeSet(changeSet, fdv1Fallback)
+                            .withFdv1FallbackTtlMillis(fdv1FallbackTtlMillis));
                 } catch (SerializationException e) {
                     LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed to parse response");
                     Exception failure = failures.failure("FDv1 fallback: invalid JSON response", e,
                             SourceFailures.Kind.INVALID_RESPONSE_BODY);
-                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(failure), false));
+                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(failure), fdv1Fallback)
+                            .withFdv1FallbackTtlMillis(fdv1FallbackTtlMillis));
                 }
             }
 
             @Override
-            public void onError(Throwable e, Long retryAfterMillis) {
-                int code = failures.responseCodeOf(e);
-                if (code >= 0) {
-                    if (code == 400) {
-                        logger.error("Received 400 response when fetching flag values. " +
-                                "Please check recommended R8 and/or ProGuard settings");
-                    }
-                    boolean recoverable = HttpStatusCodes.isHttpErrorRecoverable(code);
-                    logger.warn("FDv1 fallback polling failed with HTTP {}", code);
-                    Exception failure = failures.invalidResponseCode(
-                            "FDv1 fallback polling request failed", e, code, recoverable);
-                    SourceResult.Status status = recoverable
-                            ? SourceResult.Status.interrupted(failure)
-                            : SourceResult.Status.terminalError(failure);
-                    resultFuture.set(SourceResult.<F>status(status, false).withRetryAfterMillis(retryAfterMillis));
-                } else if (!HttpStatusCodes.isTransportFailureRecoverable(e)) {
-                    // An unexpected failure, such as an untrusted certificate, ends the synchronizer, so it is parked.
-                    LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed with a certificate error");
-                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.terminalError(e), false).withRetryAfterMillis(retryAfterMillis));
-                } else if (e instanceof IOException) {
-                    LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed with network error");
-                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(e), false).withRetryAfterMillis(retryAfterMillis));
-                } else {
-                    LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed");
-                    resultFuture.set(SourceResult.<F>status(SourceResult.Status.interrupted(e), false).withRetryAfterMillis(retryAfterMillis));
-                }
+            public void onError(Throwable e, Long retryAfterMillis, boolean fdv1Fallback,
+                                Long fdv1FallbackTtlMillis) {
+                resultFuture.set(classifyError(e, retryAfterMillis).withFdv1Fallback(fdv1Fallback)
+                        .withFdv1FallbackTtlMillis(fdv1FallbackTtlMillis));
             }
         });
 
@@ -190,6 +172,35 @@ public class FDv1PollingSynchronizer<F> implements Synchronizer<F> {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             LogHelpers.logExceptionAtErrorLevel(logger, cause, "FDv1 fallback polling failed unexpectedly");
             return SourceResult.status(SourceResult.Status.interrupted(cause), false);
+        }
+    }
+
+    /** Classifies a failed fetch: unexpected failures end the synchronizer, to be parked. */
+    private SourceResult<F> classifyError(Throwable e, Long retryAfterMillis) {
+        int code = failures.responseCodeOf(e);
+        if (code >= 0) {
+            if (code == 400) {
+                logger.error("Received 400 response when fetching flag values. " +
+                        "Please check recommended R8 and/or ProGuard settings");
+            }
+            boolean recoverable = HttpStatusCodes.isHttpErrorRecoverable(code);
+            logger.warn("FDv1 fallback polling failed with HTTP {}", code);
+            Exception failure = failures.invalidResponseCode(
+                    "FDv1 fallback polling request failed", e, code, recoverable);
+            SourceResult.Status status = recoverable
+                    ? SourceResult.Status.interrupted(failure)
+                    : SourceResult.Status.terminalError(failure);
+            return SourceResult.<F>status(status, false).withRetryAfterMillis(retryAfterMillis);
+        } else if (!HttpStatusCodes.isTransportFailureRecoverable(e)) {
+            // An unexpected failure, such as an untrusted certificate, ends the synchronizer, so it is parked.
+            LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed with a certificate error");
+            return SourceResult.<F>status(SourceResult.Status.terminalError(e), false).withRetryAfterMillis(retryAfterMillis);
+        } else if (e instanceof IOException) {
+            LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed with network error");
+            return SourceResult.<F>status(SourceResult.Status.interrupted(e), false).withRetryAfterMillis(retryAfterMillis);
+        } else {
+            LogHelpers.logExceptionAtErrorLevel(logger, e, "FDv1 fallback polling failed");
+            return SourceResult.<F>status(SourceResult.Status.interrupted(e), false).withRetryAfterMillis(retryAfterMillis);
         }
     }
 

@@ -159,6 +159,19 @@ public final class SourceResult<F> {
                 fdv1FallbackTtlMillis, retryAfterMillis);
     }
 
+    /**
+     * This result, marked as carrying an FDv1 fallback directive or not.
+     *
+     * @param fdv1Fallback whether the service asked the SDK to fall back to FDv1
+     */
+    public SourceResult<F> withFdv1Fallback(boolean fdv1Fallback) {
+        if (fdv1Fallback == this.fdv1Fallback) {
+            return this;
+        }
+        return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, resetThresholdMet,
+                fdv1FallbackTtlMillis, retryAfterMillis);
+    }
+
     /** This result, marked as meeting the reset threshold. */
     public SourceResult<F> withResetThresholdMet() {
         return new SourceResult<>(resultType, changeSet, status, fdv1Fallback, true, fdv1FallbackTtlMillis,
