@@ -1,5 +1,7 @@
 package com.launchdarkly.sdk.android;
 
+import com.launchdarkly.sdk.clientcore.ClientStorage;
+
 import android.util.Base64;
 
 import androidx.annotation.NonNull;
@@ -18,9 +20,6 @@ import com.launchdarkly.sdk.internal.http.HeadersTransformer;
 import com.launchdarkly.sdk.internal.http.HttpProperties;
 import com.launchdarkly.sdk.json.JsonSerialization;
 
-import java.nio.charset.Charset;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -159,21 +158,15 @@ public class LDUtil {
     }
 
     static String urlSafeBase64Hash(String input) {
-        try {
-            MessageDigest messageDigest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = messageDigest.digest(input.getBytes(Charset.forName("UTF-8")));
-            return Base64.encodeToString(hash, Base64.URL_SAFE + Base64.NO_WRAP);
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException(e); // shouldn't be possible; SHA-256 is built in
-        }
+        return Digests.sha256Base64Url(input);
     }
 
     public static String urlSafeBase64HashedContextId(LDContext context) {
-        return urlSafeBase64Hash(context.getFullyQualifiedKey());
+        return ClientStorage.contextId(context);
     }
 
     static String urlSafeBase64Hash(LDContext context) {
-        return urlSafeBase64Hash(JsonSerialization.serialize(context));
+        return ClientStorage.contextFingerprint(context);
     }
 
     /**

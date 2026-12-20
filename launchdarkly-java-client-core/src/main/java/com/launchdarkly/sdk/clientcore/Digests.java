@@ -31,4 +31,18 @@ public abstract class Digests {
             throw new RuntimeException(e); // shouldn't be possible; SHA-256 is built in
         }
     }
+
+    /**
+     * The SHA-256 of a string's UTF-8 bytes in URL-safe Base64, with padding: the same as Android's
+     * {@code Base64.encodeToString(hash, URL_SAFE | NO_WRAP)}, which named stored data before this moved
+     * to core, so existing storage keys stay the same.
+     */
+    public static String sha256Base64Url(String input) {
+        try {
+            return Base64Url.encode(MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(Charset.forName("UTF-8"))));
+        } catch (NoSuchAlgorithmException e) {
+            throw new RuntimeException(e); // shouldn't be possible; SHA-256 is built in
+        }
+    }
 }

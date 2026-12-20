@@ -8,13 +8,14 @@ import androidx.annotation.Nullable;
 import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.sdk.ContextKind;
 import com.launchdarkly.sdk.android.subsystems.PersistentDataStore;
+import com.launchdarkly.sdk.clientcore.ClientStorage;
+import com.launchdarkly.sdk.clientcore.ContextIndex;
+import com.launchdarkly.sdk.clientcore.KeyValueStore;
 import com.launchdarkly.sdk.json.SerializationException;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
-import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A facade over some implementation of {@link PersistentDataStore}, which adds behavior that
@@ -36,6 +37,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * have the following error-handling behavior: if the underlying data store throws an exception,
  * the wrapper catches and logs it, and the operation is a no-op (if it was a setter) or returns
  * null (if it was a getter).
+ * <p>
+ * The keys, logging and storage rules live in java-client-core's {@link ClientStorage}; this class
+ * adds what is Android's own: {@link EnvironmentData} for flags, and the saved connection status.
  */
 final class PersistentDataStoreWrapper {
     static class SavedConnectionInfo {
@@ -50,31 +54,22 @@ final class PersistentDataStoreWrapper {
         }
     }
 
-    private static final String GLOBAL_NAMESPACE = "LaunchDarkly";
-    private static final String NAMESPACE_PREFIX = "LaunchDarkly_";
-    private static final String ANON_CONTEXT_KEY_PREFIX = "anonKey_";
-    private static final String ENVIRONMENT_METADATA_KEY = "index";
-    private static final String ENVIRONMENT_CONTEXT_DATA_KEY_PREFIX = "flags_";
-    private static final String ENVIRONMENT_CONTEXT_FINGERPRINT_KEY_PREFIX = "contextFingerprint_";
     private static final String ENVIRONMENT_LAST_SUCCESS_TIME_KEY = "lastSuccessfulConnection";
     private static final String ENVIRONMENT_LAST_FAILURE_TIME_KEY = "lastFailedConnection";
     private static final String ENVIRONMENT_LAST_FAILURE_KEY = "lastFailure";
 
-    private final PersistentDataStore persistentStore;
-
-    private final LDLogger logger;
-    private final Object storeLock = new Object();
-
-    private Map<ContextKind, String> generatedKeysCache = new HashMap<>();
-
-    private final AtomicBoolean loggedStorageError = new AtomicBoolean(false);
+    private final ClientStorage storage;
 
     public PersistentDataStoreWrapper(
             PersistentDataStore persistentStore,
             LDLogger logger
     ) {
-        this.persistentStore = persistentStore;
-        this.logger = logger;
+        this.storage = new ClientStorage(asKeyValueStore(persistentStore), logger);
+    }
+
+    /** @return the core storage this wraps */
+    ClientStorage getClientStorage() {
+        return storage;
     }
 
     /**
@@ -98,36 +93,7 @@ final class PersistentDataStoreWrapper {
      * @return the cached key, or null if there is none
      */
     public String getOrGenerateContextKey(ContextKind contextKind) {
-        synchronized (generatedKeysCache) {
-            // do we have a generated key in the cache?
-            String cachedKey = generatedKeysCache.get(contextKind);
-            if (cachedKey != null) {
-                return cachedKey;
-            }
-
-            // do we have a generated key in persistence?
-            String persistedKey = tryGetValue(GLOBAL_NAMESPACE, ANON_CONTEXT_KEY_PREFIX + contextKind.toString());
-            if (persistedKey != null) {
-                generatedKeysCache.put(contextKind, persistedKey);
-                return persistedKey;
-            }
-
-            // don't have a key, so generate a key
-            final String generatedKey = UUID.randomUUID().toString();
-            generatedKeysCache.put(contextKind, generatedKey);
-
-            logger.info("Did not find a generated key for context kind \"{}\". Generating a new one: {}", contextKind, generatedKey);
-
-            // Updating persistent storage may be a blocking I/O call, so don't do it on the main
-            // thread. That part doesn't need to be done under this lock anyway - the fact that
-            // we've put it into the cachedGeneratedKey map already means any subsequent calls will
-            // get that value and not have to hit the persistent store.
-
-            new Thread(() -> trySetValue(GLOBAL_NAMESPACE,
-                    ANON_CONTEXT_KEY_PREFIX + contextKind.toString(), generatedKey)).run();
-
-            return generatedKey;
-        }
+        return storage.getOrGenerateContextKey(contextKind);
     }
 
     /**
@@ -140,8 +106,7 @@ final class PersistentDataStoreWrapper {
      * @param key the generated key
      */
     public void setGeneratedContextKey(ContextKind contextKind, String key) {
-        trySetValue(GLOBAL_NAMESPACE,
-                ANON_CONTEXT_KEY_PREFIX + contextKind.toString(), key);
+        storage.setGeneratedContextKey(contextKind, key);
     }
 
     /**
@@ -164,10 +129,15 @@ final class PersistentDataStoreWrapper {
      * returned by {@link PersistentDataStoreWrapper#perEnvironmentData(String)}.
      */
     final class PerEnvironmentData implements ReadOnlyPerEnvironmentData {
-        private final String environmentNamespace;
+        private final ClientStorage.EnvironmentStorage env;
 
         PerEnvironmentData(String mobileKey) {
-            this.environmentNamespace = NAMESPACE_PREFIX + LDUtil.urlSafeBase64Hash(mobileKey);
+            this.env = storage.forEnvironment(mobileKey);
+        }
+
+        /** @return the core storage for this environment */
+        ClientStorage.EnvironmentStorage getEnvironmentStorage() {
+            return env;
         }
 
         /**
@@ -177,8 +147,7 @@ final class PersistentDataStoreWrapper {
          * @return the {@link EnvironmentData}, or null if not found
          */
         public EnvironmentData getContextData(String hashedContextId) {
-            String serializedData = tryGetValue(environmentNamespace,
-                    keyForContextId(hashedContextId));
+            String serializedData = env.getContextData(hashedContextId);
             try {
                 return serializedData == null ? null : EnvironmentData.fromJson(serializedData);
             } catch (SerializationException e) {
@@ -194,8 +163,7 @@ final class PersistentDataStoreWrapper {
          * @param allData the flag data
          */
         public void setContextData(String hashedContextId, String fingerprint, EnvironmentData allData) {
-            trySetValue(environmentNamespace, keyForContextId(hashedContextId), allData.toJson());
-            trySetValue(environmentNamespace, keyForContextFingerprint(hashedContextId), fingerprint);
+            env.setContextData(hashedContextId, fingerprint, allData.toJson());
         }
 
         /**
@@ -204,24 +172,18 @@ final class PersistentDataStoreWrapper {
          * @param hashedContextId the hashed canonical key of the context
          */
         public void removeContextData(String hashedContextId) {
-            trySetValue(environmentNamespace, keyForContextId(hashedContextId), null);
-            trySetValue(environmentNamespace, keyForContextFingerprint(hashedContextId), null);
+            env.removeContextData(hashedContextId);
         }
 
         /**
          * Retrieves the list of contexts that have stored flag data for this environment.
          *
-         * @return a {@link ContextIndex} (never null; will be empty if none have been stored)
+         * @return a {@link ContextIndex} (never null; will be empty if none have been stored, or
+         *         if the stored index can't be read)
          */
         @NonNull
         public ContextIndex getIndex() {
-            String serializedData = tryGetValue(environmentNamespace, ENVIRONMENT_METADATA_KEY);
-            try {
-                return serializedData == null ? new ContextIndex() :
-                        ContextIndex.fromJson(serializedData);
-            } catch (SerializationException e) {
-                return null;
-            }
+            return env.getIndex();
         }
 
         /**
@@ -230,7 +192,7 @@ final class PersistentDataStoreWrapper {
          * @param contextIndex the context index
          */
         public void setIndex(@NonNull ContextIndex contextIndex) {
-            trySetValue(environmentNamespace, ENVIRONMENT_METADATA_KEY, contextIndex.toJson());
+            env.setIndex(contextIndex);
         }
 
         /**
@@ -240,20 +202,7 @@ final class PersistentDataStoreWrapper {
          */
         @Nullable
         public Long getLastUpdated(String hashedContextId, String fingerprint) {
-            String storedFingerprint = tryGetValue(environmentNamespace, keyForContextFingerprint(hashedContextId));
-            if (!Objects.equals(storedFingerprint, fingerprint)) {
-                // we don't a timestamp stored for this fingerprint
-                return null;
-            }
-
-            for (ContextIndex.IndexEntry entry : getIndex().data) {
-                if (entry.contextId.equals(hashedContextId)) {
-                    return entry.timestamp;
-                }
-            }
-
-            // no match found
-            return null;
+            return env.getLastUpdated(hashedContextId, fingerprint);
         }
 
         /**
@@ -263,9 +212,9 @@ final class PersistentDataStoreWrapper {
          */
         @NonNull
         public SavedConnectionInfo getConnectionInfo() {
-            Long lastSuccessTime = tryGetValueAsLong(environmentNamespace, ENVIRONMENT_LAST_SUCCESS_TIME_KEY);
-            Long lastFailureTime = tryGetValueAsLong(environmentNamespace, ENVIRONMENT_LAST_FAILURE_TIME_KEY);
-            String lastFailureJson = tryGetValue(environmentNamespace, ENVIRONMENT_LAST_FAILURE_KEY);
+            Long lastSuccessTime = tryGetValueAsLong(ENVIRONMENT_LAST_SUCCESS_TIME_KEY);
+            Long lastFailureTime = tryGetValueAsLong(ENVIRONMENT_LAST_FAILURE_TIME_KEY);
+            String lastFailureJson = env.getValue(ENVIRONMENT_LAST_FAILURE_KEY);
             LDFailure lastFailure = null;
             if (lastFailureJson != null) {
                 try {
@@ -288,65 +237,53 @@ final class PersistentDataStoreWrapper {
                     connectionInfo.lastFailureTime == null ? null : String.valueOf(connectionInfo.lastFailureTime));
             updates.put(ENVIRONMENT_LAST_FAILURE_KEY,
                     connectionInfo.lastFailure == null ? null : gsonInstance().toJson(connectionInfo.lastFailure));
-            trySetValues(environmentNamespace, updates);
+            env.setValues(updates);
         }
-    }
 
-    private String keyForContextId(String hashedContextId) {
-        return ENVIRONMENT_CONTEXT_DATA_KEY_PREFIX + hashedContextId;
-    }
-
-    private String keyForContextFingerprint(String hashedContextId) {
-        return ENVIRONMENT_CONTEXT_FINGERPRINT_KEY_PREFIX + hashedContextId;
-    }
-
-    private String tryGetValue(String namespace, String key) {
-        try {
-            synchronized (storeLock) {
-                return persistentStore.getValue(namespace, key);
+        private Long tryGetValueAsLong(String key) {
+            String value = env.getValue(key);
+            if (value == null) {
+                return null;
             }
-        } catch (Exception e) {
-            maybeLogStoreError(e);
-            return null;
-        }
-    }
-
-    private void trySetValue(String namespace, String key, String value) {
-        try {
-            synchronized (storeLock) {
-                persistentStore.setValue(namespace, key, value);
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException e) {
+                return null;
             }
-        } catch (Exception e) {
-            maybeLogStoreError(e);
         }
     }
 
-    private void trySetValues(String namespace, Map<String, String> keysAndValues) {
-        try {
-            synchronized (storeLock) {
-                persistentStore.setValues(namespace, keysAndValues);
+    private static KeyValueStore asKeyValueStore(PersistentDataStore store) {
+        return new KeyValueStore() {
+            @Override
+            public String getValue(String storeNamespace, String key) {
+                return store.getValue(storeNamespace, key);
             }
-        } catch (Exception e) {
-            maybeLogStoreError(e);
-        }
-    }
 
-    private void maybeLogStoreError(Exception e) {
-         if (loggedStorageError.getAndSet(true)) {
-             return;
-         }
-         LDUtil.logExceptionAtErrorLevel(logger, e, "Failure in persistent data store");
-    }
+            @Override
+            public void setValue(String storeNamespace, String key, String value) {
+                store.setValue(storeNamespace, key, value);
+            }
 
-    private Long tryGetValueAsLong(String namespace, String key) {
-        String value = tryGetValue(namespace, key);
-        if (value == null) {
-            return null;
-        }
-        try {
-            return Long.parseLong(value);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+            @Override
+            public void setValues(String storeNamespace, Map<String, String> keysAndValues) {
+                store.setValues(storeNamespace, keysAndValues);
+            }
+
+            @Override
+            public Collection<String> getKeys(String storeNamespace) {
+                return store.getKeys(storeNamespace);
+            }
+
+            @Override
+            public Collection<String> getAllNamespaces() {
+                return store.getAllNamespaces();
+            }
+
+            @Override
+            public void clear(String storeNamespace, boolean fullyDelete) {
+                store.clear(storeNamespace, fullyDelete);
+            }
+        };
     }
 }

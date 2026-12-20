@@ -1,4 +1,4 @@
-package com.launchdarkly.sdk.android;
+package com.launchdarkly.sdk.clientcore;
 
 import static com.launchdarkly.sdk.android.AssertHelpers.assertJsonEqual;
 import static org.hamcrest.CoreMatchers.hasItems;

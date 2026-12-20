@@ -1,5 +1,6 @@
 package com.launchdarkly.sdk.android;
 
+import com.launchdarkly.sdk.clientcore.ContextIndex;
 import static com.launchdarkly.sdk.android.AssertHelpers.assertDataSetsEqual;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;

@@ -1,4 +1,4 @@
-package com.launchdarkly.sdk.android;
+package com.launchdarkly.sdk.clientcore;
 
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonWriter;
@@ -30,25 +30,27 @@ import java.util.List;
  * The format of the JSON data is intentionally very minimal for efficiency: it is an array of
  * arrays, where the first value in each array is a context identifier and the second value is the
  * millisecond timestamp.
+ * <p>
+ * Internal: not part of either SDK's public API.
  */
-final class ContextIndex {
-    final List<IndexEntry> data;
+public final class ContextIndex {
+    public final List<IndexEntry> data;
 
-    static class IndexEntry {
-        final String contextId;
-        final long timestamp;
+    public static final class IndexEntry {
+        public final String contextId;
+        public final long timestamp;
 
-        IndexEntry(String contextId, long timestamp) {
+        public IndexEntry(String contextId, long timestamp) {
             this.contextId = contextId;
             this.timestamp = timestamp;
         }
     }
 
-    ContextIndex() {
+    public ContextIndex() {
         this(new ArrayList<>());
     }
 
-    ContextIndex(List<IndexEntry> data) {
+    public ContextIndex(List<IndexEntry> data) {
         this.data = data == null ? new ArrayList<>() : data;
     }
 

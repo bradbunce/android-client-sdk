@@ -1,5 +1,6 @@
 package com.launchdarkly.sdk.android;
 
+import com.launchdarkly.sdk.clientcore.ContextIndex;
 import static com.launchdarkly.sdk.android.AssertHelpers.assertDataSetsEqual;
 import static com.launchdarkly.sdk.android.AssertHelpers.assertJsonEqual;
 
@@ -169,6 +170,21 @@ public class PersistentDataStoreWrapperTest extends EasyMockSupport {
     public void getIndexNotFound() {
         expect(mockPersistentStore.getValue(EXPECTED_ENVIRONMENT_NAMESPACE, EXPECTED_INDEX_KEY))
                 .andReturn(null);
+        replayAll();
+
+        ContextIndex index = envWrapper.getIndex();
+        verifyAll();
+        assertNotNull(index);
+        assertJsonEqual(new ContextIndex().toJson(), index.toJson());
+        logging.assertNothingLogged();
+    }
+
+    @Test
+    public void getIndexWhenStoredIndexIsUnreadable() {
+        // This returned null before the index moved to java-client-core, so ContextDataManager
+        // failed later with a NullPointerException.
+        expect(mockPersistentStore.getValue(EXPECTED_ENVIRONMENT_NAMESPACE, EXPECTED_INDEX_KEY))
+                .andReturn("{not an index");
         replayAll();
 
         ContextIndex index = envWrapper.getIndex();
