@@ -14,6 +14,8 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.launchdarkly.logging.LDLogLevel;
+import com.launchdarkly.logging.LogCapture;
+import com.launchdarkly.logging.Logs;
 import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.LDValue;
 import com.launchdarkly.sdk.android.DataModel.Flag;
@@ -60,6 +62,10 @@ public class LDClientDataSystemPlatformTest {
     /** How long to wait when asserting that no new polls occurred. */
     private static final int NO_ACTIVITY_WAIT_MS = 500;
 
+    /** What the polling synchronizer logs when the context's last poll holds back its first one. */
+    private static final String RATE_LIMITED = "Polled this context recently";
+
+    private final LogCapture logCapture = Logs.capture();
     private ControllableTestApplication testApp;
     private MockWebServer mockPollingServer;
     private URI mockPollingServerUri;
@@ -92,9 +98,34 @@ public class LDClientDataSystemPlatformTest {
                 .connectionModeStateDebounceMs(TEST_DEBOUNCE_MS)
                 .diagnosticOptOut(true)
                 .events(Components.noEvents())
-                .logAdapter(logging.logAdapter)
+                .logAdapter(Logs.toMultiple(logging.logAdapter, logCapture))
                 .loggerName(logging.loggerName)
                 .logLevel(LDLogLevel.DEBUG);
+    }
+
+    private int rateLimitedCount() {
+        int n = 0;
+        for (LogCapture.Message m : logCapture.getMessages()) {
+            if (m.getText().contains(RATE_LIMITED)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * Asserts that polling came back after a pause, held back by the poll rate limit (CONNMODE 3.1.1): the
+     * context polled at most one minimum interval ago, so the resumed synchronizer waits out the rest of it
+     * and sends nothing yet.
+     */
+    private void assertPollingResumesRateLimited(String what, int rateLimitedBefore, int requestsBefore) {
+        long deadline = SystemClock.elapsedRealtime() + 2_000;
+        while (rateLimitedCount() <= rateLimitedBefore && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(50);
+        }
+        assertTrue(what, rateLimitedCount() > rateLimitedBefore);
+        assertEquals("the resumed first poll waits out the interval", requestsBefore,
+                mockPollingServer.getRequestCount());
     }
 
     private static void enqueueManyFdv2PollResponses(MockWebServer server, Flag flag, int count) {
@@ -140,11 +171,11 @@ public class LDClientDataSystemPlatformTest {
                     afterBackground,
                     mockPollingServer.getRequestCount());
 
+            int rateLimited = rateLimitedCount();
             testApp.moveToForeground();
 
-            assertTrue(
-                    "foreground polling should resume HTTP after background empty mode",
-                    waitForRequestCountAbove(mockPollingServer, afterBackground, 2_000));
+            assertPollingResumesRateLimited(
+                    "foreground polling should resume after background empty mode", rateLimited, afterBackground);
         }
     }
 
@@ -173,11 +204,10 @@ public class LDClientDataSystemPlatformTest {
                     whileOffline,
                     mockPollingServer.getRequestCount());
 
+            int rateLimited = rateLimitedCount();
             testApp.setNetworkAvailable(true);
 
-            assertTrue(
-                    "polling should resume after network returns",
-                    waitForRequestCountAbove(mockPollingServer, whileOffline, 2_000));
+            assertPollingResumesRateLimited("polling should resume after network returns", rateLimited, whileOffline);
         }
     }
 
@@ -204,11 +234,11 @@ public class LDClientDataSystemPlatformTest {
             SystemClock.sleep(NO_ACTIVITY_WAIT_MS);
             assertEquals(afterBackground, mockPollingServer.getRequestCount());
 
+            int rateLimited = rateLimitedCount();
             testApp.moveToForeground();
 
-            assertTrue(
-                    "foreground should issue a new poll after offline background",
-                    waitForRequestCountAbove(mockPollingServer, afterBackground, 2_000));
+            assertPollingResumesRateLimited(
+                    "foreground should resume polling after offline background", rateLimited, afterBackground);
         }
     }
 
@@ -279,20 +309,6 @@ public class LDClientDataSystemPlatformTest {
     }
 
     // ---- Helpers ----
-
-    /**
-     * Polls until the server's request count exceeds {@code baseline}, or the timeout expires.
-     */
-    private static boolean waitForRequestCountAbove(MockWebServer server, int baseline, long timeoutMs) {
-        long deadline = SystemClock.uptimeMillis() + timeoutMs;
-        while (server.getRequestCount() <= baseline) {
-            if (SystemClock.uptimeMillis() >= deadline) {
-                return false;
-            }
-            SystemClock.sleep(100);
-        }
-        return true;
-    }
 
     // ---- Test Application for lifecycle and network control ----
 
