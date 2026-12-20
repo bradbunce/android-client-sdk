@@ -18,6 +18,19 @@ public interface FlagCodec<F> {
      */
     F fromPut(String key, String objectJson) throws SerializationException;
 
+    /**
+     * A flag from a {@code put-object}, with the envelope's version as well as its key. An SDK whose flag
+     * objects carry no version of their own takes it from here; by default the version is ignored.
+     *
+     * @param key        the envelope's key
+     * @param version    the envelope's version
+     * @param objectJson the object's JSON
+     * @throws SerializationException if the JSON is not a flag
+     */
+    default F fromPut(String key, int version, String objectJson) throws SerializationException {
+        return fromPut(key, objectJson);
+    }
+
     /** A placeholder for a deleted flag, which a later put with a lower version does not bring back. */
     F deleted(String key, int version);
 

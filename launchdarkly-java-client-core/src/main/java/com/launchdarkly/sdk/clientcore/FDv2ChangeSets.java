@@ -66,7 +66,7 @@ public final class FDv2ChangeSets {
                     logger.warn("FDv2 PUT for flag '{}' is missing object data; skipping", change.getKey());
                     continue;
                 }
-                flag = codec.fromPut(change.getKey(), change.getObject().toString());
+                flag = codec.fromPut(change.getKey(), change.getVersion(), change.getObject().toString());
             } else {
                 flag = codec.deleted(change.getKey(), change.getVersion());
             }
