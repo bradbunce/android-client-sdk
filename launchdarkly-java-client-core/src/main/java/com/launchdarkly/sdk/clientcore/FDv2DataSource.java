@@ -79,6 +79,7 @@ public class FDv2DataSource<F> {
     private final SourceManager<F> sourceManager;
     private final long fallbackTimeoutMillis;
     private final long fallbackNotValidMillis;
+    private final SelectorSource selectorSource;
     private final long recoveryTimeoutMillis;
     private final long parkInitialDelayMillis;
     private final long parkMaxDelayMillis;
@@ -149,7 +150,7 @@ public class FDv2DataSource<F> {
         this(evaluationContext, cacheInitializers, initializers, synchronizers, fdv1FallbackSynchronizer,
                 dataSourceUpdateSink, sharedExecutor, failures, logger, fallbackTimeoutMillis,
                 DEFAULT_FALLBACK_NOT_VALID_MILLIS, recoveryTimeoutMillis, parkInitialDelayMillis, parkMaxDelayMillis,
-                failoverDelayMillis, defaultFDv1FallbackTtlMillis);
+                failoverDelayMillis, defaultFDv1FallbackTtlMillis, null);
     }
 
     /**
@@ -158,6 +159,9 @@ public class FDv2DataSource<F> {
      *
      * @param fallbackNotValidMillis milliseconds from a synchronizer's start without a valid result before falling
      *                               back to the next synchronizer
+     * @param selectorSource         the selector of the data the SDK holds, which tells whether a delta or an
+     *                               up-to-date response has a basis to apply to (DATASYSTEM 1.1.8, 1.2.11); or null
+     *                               to accept every such response, as if a basis were always held
      */
     public FDv2DataSource(
             LDContext evaluationContext,
@@ -175,7 +179,8 @@ public class FDv2DataSource<F> {
             long parkInitialDelayMillis,
             long parkMaxDelayMillis,
             long failoverDelayMillis,
-            long defaultFDv1FallbackTtlMillis
+            long defaultFDv1FallbackTtlMillis,
+            SelectorSource selectorSource
     ) {
         this.evaluationContext = evaluationContext;
         this.dataSourceUpdateSink = dataSourceUpdateSink;
@@ -197,6 +202,7 @@ public class FDv2DataSource<F> {
         this.sourceManager = new SourceManager<>(allSynchronizers, new ArrayList<>(initializers));
         this.fallbackTimeoutMillis = fallbackTimeoutMillis;
         this.fallbackNotValidMillis = fallbackNotValidMillis;
+        this.selectorSource = selectorSource;
         this.recoveryTimeoutMillis = recoveryTimeoutMillis;
         this.parkInitialDelayMillis = parkInitialDelayMillis;
         this.parkMaxDelayMillis = parkMaxDelayMillis;
@@ -428,7 +434,7 @@ public class FDv2DataSource<F> {
                 if (result.isFdv1Fallback()) {
                     if (result.getResultType() == SourceResultType.CHANGE_SET) {
                         ChangeSet<Map<String, F>> changeSet = result.getChangeSet();
-                        if (changeSet != null) {
+                        if (changeSet != null && canApply(changeSet)) {
                             sink.apply(context, changeSet);
                             // Only a payload with a selector that comes with the directive makes the data source ready.
                             if (!changeSet.getSelector().isEmpty()) {
@@ -447,6 +453,12 @@ public class FDv2DataSource<F> {
                 switch (result.getResultType()) {
                     case CHANGE_SET:
                         ChangeSet<Map<String, F>> changeSet = result.getChangeSet();
+                        if (!canApply(changeSet)) {
+                            // An initializer asks for a full payload; anything else is a failed fetch (DATASYSTEM 1.1.8).
+                            logger.warn("Initializer '{}' failed: it returned no full data set", initializerName);
+                            sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, noBasisFailure());
+                            break;
+                        }
                         if (changeSet != null) {
                             sink.apply(context, changeSet);
                             if (changeSet.getType() != ChangeSetType.None) {
@@ -728,6 +740,27 @@ public class FDv2DataSource<F> {
         return null;
     }
 
+    /**
+     * Whether the SDK holds a basis, a payload with a selector, that a delta or an up-to-date response can apply
+     * to. Without a selector source this is unknown, and counts as yes.
+     */
+    private boolean holdsBasis() {
+        return selectorSource == null || !selectorSource.getSelector().isEmpty();
+    }
+
+    /**
+     * Whether a change set can be applied: a full payload always can, while a delta or an up-to-date response
+     * needs a basis (DATASYSTEM 1.1.8, 1.2.11).
+     */
+    private boolean canApply(ChangeSet<Map<String, F>> changeSet) {
+        return changeSet == null || changeSet.getType() == ChangeSetType.Full || holdsBasis();
+    }
+
+    private Exception noBasisFailure() {
+        return failures.failure("Received changes without a basis to apply them to", null,
+                SourceFailures.Kind.INVALID_RESPONSE_BODY);
+    }
+
     private static String detailForThrowable(Throwable error) {
         if (error == null) {
             return "unknown error";
@@ -809,6 +842,19 @@ public class FDv2DataSource<F> {
 
                             switch (result.getResultType()) {
                                 case CHANGE_SET:
+                                    if (!canApply(result.getChangeSet())) {
+                                        // A delta or an up-to-date response with no basis held is an interruption, not
+                                        // applied and not making the data source ready (DATASYSTEM 1.2.11).
+                                        maybeLogSynchronizerStatusChange(synchronizer.name(), SourceSignal.INTERRUPTED);
+                                        logger.warn("Synchronizer '{}' received changes without a basis; ignoring them.",
+                                                synchronizer.name());
+                                        if (canFallBack) {
+                                            fallbackTime = earliest(fallbackTime,
+                                                    MonotonicTime.now().plusMillis(fallbackTimeoutMillis));
+                                        }
+                                        sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, noBasisFailure());
+                                        break;
+                                    }
                                     resetSynchronizerStatusDedupe();
                                     // The synchronizer is healthy, so it no longer needs to fall back.
                                     fallbackTime = null;

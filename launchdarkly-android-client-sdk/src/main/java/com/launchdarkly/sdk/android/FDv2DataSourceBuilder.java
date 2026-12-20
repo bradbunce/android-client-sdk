@@ -147,7 +147,15 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
                 resolved.getFdv1FallbackSynchronizerFactory(),
                 (DataSourceUpdateSinkV2) baseSink,
                 sharedExecutor,
-                clientContext.getBaseLogger()
+                clientContext.getBaseLogger(),
+                com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_FALLBACK_TIMEOUT_MILLIS,
+                com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_RECOVERY_TIMEOUT_MILLIS,
+                com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_PARK_INITIAL_DELAY_MILLIS,
+                com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_PARK_MAX_DELAY_MILLIS,
+                com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_FAILOVER_DELAY_MILLIS,
+                com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_FDV1_FALLBACK_TTL_MILLIS,
+                // The data the SDK holds decides whether a delta has a basis to apply to.
+                ClientContextImpl.get(clientContext).getSelectorSource()
         );
     }
 

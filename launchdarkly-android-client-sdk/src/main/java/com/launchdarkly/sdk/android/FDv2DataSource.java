@@ -106,6 +106,33 @@ final class FDv2DataSource implements DataSource {
             long failoverDelayMillis,
             long defaultFDv1FallbackTtlMillis
     ) {
+        this(evaluationContext, initializers, synchronizers, fdv1FallbackSynchronizer, dataSourceUpdateSink,
+                sharedExecutor, logger, fallbackTimeoutMillis, recoveryTimeoutMillis, parkInitialDelayMillis,
+                parkMaxDelayMillis, failoverDelayMillis, defaultFDv1FallbackTtlMillis, null);
+    }
+
+    /**
+     * Like the other constructors, with the selector of the data the SDK holds, so that a delta or an up-to-date
+     * response with no basis is not applied (DATASYSTEM 1.1.8, 1.2.11).
+     *
+     * @param selectorSource the SDK's current selector, or null to accept every delta, as if a basis were held
+     */
+    FDv2DataSource(
+            @NonNull LDContext evaluationContext,
+            @NonNull List<DataSourceFactory<Initializer>> initializers,
+            @NonNull List<DataSourceFactory<Synchronizer>> synchronizers,
+            @Nullable DataSourceFactory<Synchronizer> fdv1FallbackSynchronizer,
+            @NonNull DataSourceUpdateSinkV2 dataSourceUpdateSink,
+            @NonNull ScheduledExecutorService sharedExecutor,
+            @NonNull LDLogger logger,
+            long fallbackTimeoutMillis,
+            long recoveryTimeoutMillis,
+            long parkInitialDelayMillis,
+            long parkMaxDelayMillis,
+            long failoverDelayMillis,
+            long defaultFDv1FallbackTtlMillis,
+            @Nullable com.launchdarkly.sdk.clientcore.SelectorSource selectorSource
+    ) {
         this.evaluationContext = evaluationContext;
 
         // The leading initializers that load from the cache run before start returns.
@@ -129,8 +156,10 @@ final class FDv2DataSource implements DataSource {
                 cacheInitializers, generalInitializers, coreSynchronizers,
                 fdv1FallbackSynchronizer == null ? null : coreSynchronizer(fdv1FallbackSynchronizer),
                 new Sink(dataSourceUpdateSink), sharedExecutor, AndroidSourceFailures.INSTANCE, logger,
-                fallbackTimeoutMillis, recoveryTimeoutMillis, parkInitialDelayMillis, parkMaxDelayMillis,
-                failoverDelayMillis, defaultFDv1FallbackTtlMillis);
+                fallbackTimeoutMillis,
+                com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_FALLBACK_NOT_VALID_MILLIS,
+                recoveryTimeoutMillis, parkInitialDelayMillis, parkMaxDelayMillis,
+                failoverDelayMillis, defaultFDv1FallbackTtlMillis, selectorSource);
     }
 
     private static SourceFactory<com.launchdarkly.sdk.clientcore.Initializer<Flag>> coreInitializer(

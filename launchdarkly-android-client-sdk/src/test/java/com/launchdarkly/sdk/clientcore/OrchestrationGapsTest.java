@@ -3,6 +3,7 @@ package com.launchdarkly.sdk.clientcore;
 import static com.launchdarkly.sdk.clientcore.FDv2ServerHeadersTest.FAILURES;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.launchdarkly.logging.LDLogger;
@@ -23,7 +24,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -65,26 +69,93 @@ public class OrchestrationGapsTest {
         return SourceResult.changeSet(changeSet, false);
     }
 
+    static ChangeSet<Map<String, String>> changes(ChangeSetType type) {
+        return new ChangeSet<>(type, type == ChangeSetType.None ? Selector.EMPTY : Selector.make(2, "state-2"),
+                new HashMap<String, String>(), null, true);
+    }
+
+    /** Records what the data source applies and reports. */
+    static final class RecordingSink implements FDv2DataSourceSink<String> {
+        final BlockingQueue<ChangeSetType> applied = new LinkedBlockingQueue<>();
+        final BlockingQueue<State> statuses = new LinkedBlockingQueue<>();
+
+        @Override
+        public void apply(LDContext context, ChangeSet<Map<String, String>> changeSet) {
+            applied.add(changeSet.getType());
+        }
+
+        @Override
+        public void setStatus(State state, Throwable failure) {
+            statuses.add(state);
+        }
+    }
+
+    /** The outcome of a data source's start. */
+    static final class StartResult implements ResultCallback<Boolean> {
+        final CountDownLatch done = new CountDownLatch(1);
+        volatile Boolean success;
+        volatile Throwable error;
+
+        @Override
+        public void onSuccess(Boolean result) {
+            success = true;
+            done.countDown();
+        }
+
+        @Override
+        public void onError(Throwable e) {
+            success = false;
+            error = e;
+            done.countDown();
+        }
+    }
+
+    private static final SelectorSource NO_BASIS = () -> Selector.EMPTY;
+    private static final SelectorSource BASIS = () -> Selector.make(1, "state-1");
+
     private FDv2DataSource<String> dataSource(List<SourceFactory<Initializer<String>>> initializers,
                                               List<SourceFactory<Synchronizer<String>>> synchronizers,
                                               long fallbackNotValidMillis) {
-        return new FDv2DataSource<>(CONTEXT, Collections.<SourceFactory<Initializer<String>>>emptyList(),
-                initializers, synchronizers, null, new FDv2ServerHeadersTest.NullSink(), executor, FAILURES, LOGGER,
-                120_000, fallbackNotValidMillis, 300_000, 60_000, 60_000, 10,
-                FDv2DataSource.DEFAULT_FDV1_FALLBACK_TTL_MILLIS);
+        return dataSource(Collections.<SourceFactory<Initializer<String>>>emptyList(), initializers, synchronizers,
+                new FDv2ServerHeadersTest.NullSink(), fallbackNotValidMillis, null);
     }
 
-    private void start(FDv2DataSource<String> dataSource) {
+    private FDv2DataSource<String> dataSource(List<SourceFactory<Initializer<String>>> cacheInitializers,
+                                              List<SourceFactory<Initializer<String>>> initializers,
+                                              List<SourceFactory<Synchronizer<String>>> synchronizers,
+                                              FDv2DataSourceSink<String> sink, long fallbackNotValidMillis,
+                                              SelectorSource selectorSource) {
+        return new FDv2DataSource<>(CONTEXT, cacheInitializers, initializers, synchronizers, null, sink, executor,
+                FAILURES, LOGGER, 120_000, fallbackNotValidMillis, 300_000, 60_000, 60_000, 10,
+                FDv2DataSource.DEFAULT_FDV1_FALLBACK_TTL_MILLIS, selectorSource);
+    }
+
+    private StartResult start(FDv2DataSource<String> dataSource) {
         started.add(dataSource);
-        dataSource.start(new ResultCallback<Boolean>() {
+        StartResult result = new StartResult();
+        dataSource.start(result);
+        return result;
+    }
+
+    private static SourceFactory<Initializer<String>> initializer(SourceResult<String> result) {
+        return () -> new Initializer<String>() {
             @Override
-            public void onSuccess(Boolean result) {
+            public Future<SourceResult<String>> run() {
+                return AwaitFuture.completed(result);
             }
 
             @Override
-            public void onError(Throwable error) {
+            public void close() {
             }
-        });
+        };
+    }
+
+    private static List<SourceFactory<Initializer<String>>> none() {
+        return Collections.emptyList();
+    }
+
+    private static List<SourceFactory<Synchronizer<String>>> noSynchronizers() {
+        return Collections.emptyList();
     }
 
     /** A factory for the secondary synchronizer, which records when it is first built. */
@@ -126,5 +197,87 @@ public class OrchestrationGapsTest {
     @Test
     public void theDefaultNotValidTimeoutIsTenSeconds() {
         assertEquals(10_000, FDv2DataSource.DEFAULT_FALLBACK_NOT_VALID_MILLIS);
+    }
+
+    // -- a delta or an up-to-date response needs a basis (DATASYSTEM 1.1.8, 1.2.11) --
+
+    @Test
+    public void anInitializerDeltaIsAFailedFetchAndTheNextInitializerRuns() throws Exception {
+        RecordingSink sink = new RecordingSink();
+        StartResult start = start(dataSource(none(),
+                Arrays.asList(initializer(result(changes(ChangeSetType.Partial))), initializer(result(full(true)))),
+                noSynchronizers(), sink, 10_000, NO_BASIS));
+
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertTrue(start.success);
+        assertEquals(ChangeSetType.Full, sink.applied.poll(5, TimeUnit.SECONDS));
+        assertNull(sink.applied.poll(100, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    public void anInitializerUpToDateResponseIsAFailedFetch() throws Exception {
+        RecordingSink sink = new RecordingSink();
+        StartResult start = start(dataSource(none(),
+                Collections.singletonList(initializer(result(changes(ChangeSetType.None)))),
+                noSynchronizers(), sink, 10_000, NO_BASIS));
+
+        // Nothing was applied, so the data source is not ready.
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertFalse(start.success);
+        assertTrue(sink.applied.isEmpty());
+        assertTrue(sink.statuses.contains(FDv2DataSourceSink.State.INTERRUPTED));
+    }
+
+    @Test
+    public void aSynchronizerDeltaWithNoBasisIsAnInterruption() throws Exception {
+        RecordingSink sink = new RecordingSink();
+        StartResult start = start(dataSource(none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(
+                        () -> new QueuedSynchronizer(result(changes(ChangeSetType.Partial)),
+                                result(changes(ChangeSetType.None)))),
+                sink, 10_000, NO_BASIS));
+
+        assertEquals(FDv2DataSourceSink.State.INTERRUPTED, sink.statuses.poll(5, TimeUnit.SECONDS));
+        assertEquals(FDv2DataSourceSink.State.INTERRUPTED, sink.statuses.poll(5, TimeUnit.SECONDS));
+        assertTrue(sink.applied.isEmpty());
+        assertFalse(start.done.await(200, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    public void aSynchronizerDeltaWithABasisIsApplied() throws Exception {
+        RecordingSink sink = new RecordingSink();
+        StartResult start = start(dataSource(none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(
+                        () -> new QueuedSynchronizer(result(changes(ChangeSetType.Partial)))),
+                sink, 10_000, BASIS));
+
+        assertEquals(ChangeSetType.Partial, sink.applied.poll(5, TimeUnit.SECONDS));
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertTrue(start.success);
+    }
+
+    @Test
+    public void aSynchronizerFullPayloadWithoutASelectorMakesTheDataSourceReady() throws Exception {
+        // DATASYSTEM 1.2.10: a full payload from a synchronizer raises readiness, selector or not.
+        RecordingSink sink = new RecordingSink();
+        StartResult start = start(dataSource(none(), none(),
+                Collections.<SourceFactory<Synchronizer<String>>>singletonList(
+                        () -> new QueuedSynchronizer(result(full(false)))),
+                sink, 10_000, NO_BASIS));
+
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertTrue(start.success);
+        assertEquals(ChangeSetType.Full, sink.applied.poll(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void aCacheMissWithNothingElseConfiguredStillCompletesStart() throws Exception {
+        // CONNMODE 4.1.1.3: with only the cache to rely on, a miss still completes initialization.
+        StartResult start = start(dataSource(
+                Collections.singletonList(initializer(result(changes(ChangeSetType.None)))), none(),
+                noSynchronizers(), new RecordingSink(), 10_000, NO_BASIS));
+
+        assertTrue(start.done.await(5, TimeUnit.SECONDS));
+        assertTrue(start.success);
     }
 }
