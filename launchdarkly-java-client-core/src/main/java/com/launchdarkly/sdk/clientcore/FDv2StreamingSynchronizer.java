@@ -58,7 +58,8 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
     private static final String METHOD_POST = "POST";
     private static final String PING = "ping";
     private static final long READ_TIMEOUT_MS = 300_000; // 5 minutes
-    private static final long MAX_RECONNECT_TIME_MS = 300_000; // 5 minutes
+    /** The longest reconnect backoff: RETRY's normal ceiling of 30 seconds. */
+    public static final long MAX_RECONNECT_DELAY_MILLIS = 30_000;
 
     /**
      * The time a stream must stay healthy, from its first valid result, to meet the reset threshold.
@@ -207,7 +208,7 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
         this.diagnosticStore = diagnosticStore;
         this.normalDelay = RetryDelayStrategy.defaultStrategy()
                 .initialDelay(initialReconnectDelayMillis, TimeUnit.MILLISECONDS)
-                .maxDelay(MAX_RECONNECT_TIME_MS, TimeUnit.MILLISECONDS);
+                .maxDelay(MAX_RECONNECT_DELAY_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     @Override
@@ -251,6 +252,7 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
                 .clientBuilderActions(clientBuilder -> {
                     httpProperties.applyToHttpClientBuilder(clientBuilder);
                     clientBuilder.readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    clientBuilder.addInterceptor(StreamContentType.REQUIRE_EVENT_STREAM);
                 })
                 .requestTransformer(request -> {
                     Selector selector = selectorSource.getSelector();
@@ -575,6 +577,16 @@ public class FDv2StreamingSynchronizer<F> implements Synchronizer<F> {
                 // The next reconnect waits for the server's Retry-After, if it sent one, by up to an hour.
                 activateRetryDelay(retryAfter);
             }
+        } else if (StreamContentType.isUnexpectedContentType(t)) {
+            // A successful response that is not an event stream is a normal failure (RETRY 1.6.2): reconnect.
+            logger.warn("Stream failed: {}; will retry", StreamContentType.message(t));
+            activateRetryDelay(null);
+            streamStarted = System.currentTimeMillis();
+            resultQueue.put(withFallbackTtl(SourceResult.<F>status(
+                    SourceResult.Status.interrupted(
+                            failures.failure("Stream response was not an event stream", t,
+                                    SourceFailures.Kind.INVALID_RESPONSE_BODY)),
+                    fdv1Fallback), fallbackTtl));
         } else if (!HttpStatusCodes.isTransportFailureRecoverable(t)) {
             // An unexpected failure, such as an untrusted certificate, will not pass on a reconnect: stop, to be parked.
             LogHelpers.logExceptionAtErrorLevel(logger, t, "Stream failed with a certificate error; aborting connection to stream");
