@@ -1,20 +1,20 @@
 package com.launchdarkly.sdk.android;
 
-import com.launchdarkly.sdk.clientcore.ContextIndex;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
-import com.launchdarkly.logging.LDLogLevel;
 import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.sdk.LDContext;
-import com.launchdarkly.sdk.fdv2.ChangeSet;
+import com.launchdarkly.sdk.LDValue;
+import com.launchdarkly.sdk.android.DataModel.Flag;
+import com.launchdarkly.sdk.android.subsystems.Callback;
 import com.launchdarkly.sdk.android.subsystems.ClientContext;
 import com.launchdarkly.sdk.android.subsystems.TransactionalDataStore;
-import com.launchdarkly.sdk.android.DataModel.Flag;
+import com.launchdarkly.sdk.clientcore.FlagStore;
+import com.launchdarkly.sdk.fdv2.ChangeSet;
 import com.launchdarkly.sdk.fdv2.Selector;
-
-import com.launchdarkly.sdk.android.subsystems.Callback;
+import com.launchdarkly.sdk.json.SerializationException;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -43,10 +43,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * No Android APIs are called directly from this component; data storage is done via whatever
  * implementation of PersistentDataStore was used to create the PersistentDataStoreWrapper, and
  * deferred listener calls are done via the {@link TaskExecutor} abstraction.
+ * <p>
+ * The flag state, versioning and storage live in java-client-core's {@link FlagStore}; this class adds
+ * Android's flag model, its flag change listeners and the context switch listener.
  */
 final class ContextDataManager {
-    private final PersistentDataStoreWrapper.PerEnvironmentData environmentStore;
-    private final int maxCachedContexts;
+    private final FlagStore<Flag> store;
     private final TaskExecutor taskExecutor;
     private final ConcurrentHashMap<String, Set<FeatureFlagChangeListener>> listeners =
             new ConcurrentHashMap<>();
@@ -56,18 +58,7 @@ final class ContextDataManager {
     @Nullable private volatile ContextSwitchListener contextSwitchListener;
     private final LDLogger logger;
 
-    /**
-     * This lock is to protect context, flag, and persistence operations.
-     */
-    private final Object lock = new Object();
-
-    @NonNull private volatile LDContext currentContext;
-    @NonNull private volatile EnvironmentData flags = new EnvironmentData();
-    @NonNull private volatile ContextIndex index;
     @NonNull private volatile ContextDataManagerView currentView;
-
-    /** Selector from the last applied changeset that carried one; in-memory only, not persisted. */
-    @NonNull private Selector currentSelector = Selector.EMPTY;
 
     /**
      * @param skipCacheLoad true when an FDv2 cache initializer will handle loading cached
@@ -80,12 +71,11 @@ final class ContextDataManager {
             int maxCachedContexts,
             boolean skipCacheLoad
     ) {
-        this.environmentStore = environmentStore;
-        this.index = environmentStore.getIndex();
-        this.maxCachedContexts = maxCachedContexts;
         this.taskExecutor = ClientContextImpl.get(clientContext).getTaskExecutor();
         this.logger = clientContext.getBaseLogger();
-        this.currentView = new ContextDataManagerView();
+        this.store = new FlagStore<>(FLAG_MODEL, environmentStore.getEnvironmentStorage(),
+                maxCachedContexts, logger, this::onUpdate);
+        this.currentView = new ContextDataManagerView(store.getCurrentView());
         switchToContext(clientContext.getEvaluationContext(), skipCacheLoad, LDUtil.noOpCallback());
     }
 
@@ -108,29 +98,13 @@ final class ContextDataManager {
      * @param onCompletion  callback for when downstream work is complete
      */
     public void switchToContext(@NonNull LDContext context, boolean skipCacheLoad, @NonNull Callback<Void> onCompletion) {
-        ContextDataManagerView newView;
-        synchronized (lock) {
-            if (context.equals(currentContext)) {
-                onCompletion.onSuccess(null);
-                return;
-            }
-            // this call to invalidate disables data operations being performed through the view
-            currentView.invalidate();
-            currentContext = context;
-            currentSelector = Selector.EMPTY;
-            newView = new ContextDataManagerView();
-            currentView = newView;
+        FlagStore<Flag>.View view = store.switchContext(context, skipCacheLoad);
+        if (view == null) {
+            onCompletion.onSuccess(null);
+            return;
         }
-
-        if (!skipCacheLoad) {
-            EnvironmentData storedData = getStoredData(context);
-            if (storedData == null) {
-                logger.debug("No stored flag data is available for this context");
-            } else {
-                logger.debug("Using stored flag data for this context");
-                applyFullData(context, Selector.EMPTY, storedData.getAll(), false);
-            }
-        }
+        ContextDataManagerView newView = new ContextDataManagerView(view);
+        currentView = newView;
 
         // At the time of writing this, we only needed one listener (the ConnectivityManager) and the
         // code was simpler to support a single listener.  If you need to support multiple listeners,
@@ -152,7 +126,7 @@ final class ContextDataManager {
      */
     public void setContextSwitchListener(@NonNull ContextSwitchListener listener) {
         this.contextSwitchListener = listener;
-        listener.onContextChanged(currentContext, currentView, LDUtil.noOpCallback());
+        listener.onContextChanged(store.getCurrentContext(), currentView, LDUtil.noOpCallback());
     }
 
     public void removeContextSwitchListener() {
@@ -171,9 +145,8 @@ final class ContextDataManager {
             @NonNull LDContext context,
             @NonNull EnvironmentData newData
     ) {
-        logger.debug("Initializing with new flag data for this context");
         // init data is called in the FDv1 path, which does not have a selector
-        applyFullData(context, Selector.EMPTY, newData.getAll(), true);
+        store.init(context, newData.getAll());
     }
 
     /**
@@ -184,8 +157,7 @@ final class ContextDataManager {
      * @return the flag; null if not found, or if deleted (will never return a deleted placeholder)
      */
     public @Nullable Flag getNonDeletedFlag(@NonNull String key) {
-        Flag ret = flags.getFlag(key);
-        return ret == null || ret.isDeleted() ? null : ret;
+        return store.getNonDeletedFlag(key);
     }
 
     /**
@@ -195,21 +167,7 @@ final class ContextDataManager {
      * @return
      */
     public @NonNull EnvironmentData getAllNonDeleted() {
-        EnvironmentData data = flags;
-        for (Flag f: data.values()) {
-            if (f.isDeleted()) {
-                // Since there's at least one deleted flag, we need to create a copy of the whole
-                // data set to filter out the deleted flags.
-                Map<String, Flag> filtered = new HashMap<>();
-                for (Flag f1: data.values()) {
-                    if (!f1.isDeleted()) {
-                        filtered.put(f1.getKey(), f1);
-                    }
-                }
-                return EnvironmentData.usingExistingFlagsMap(filtered);
-            }
-        }
-        return data;
+        return EnvironmentData.usingExistingFlagsMap(store.getAllNonDeleted());
     }
 
     /**
@@ -219,163 +177,27 @@ final class ContextDataManager {
      * version is greater than the version of any current data for the same key. If successful,
      * it also updates persistent storage. Therefore {@link com.launchdarkly.sdk.android.subsystems.PersistentDataStore}
      * implementations do not need to implement their own version checking.
+     * <p>
+     * Listeners are told even when the value didn't change: making that conditional might uncover
+     * bugs in customer code that relies on it.
      *
      * @param flag the updated flag data or deleted item placeholder
      * @return true if the update was done; false if it was not done
      */
     @VisibleForTesting
     boolean upsert(@NonNull LDContext context, @NonNull Flag flag) {
-        EnvironmentData updatedFlags;
-        synchronized (lock) {
-            if (!context.equals(currentContext)) {
-                // if incoming data is not for the current context, reject it.
-                return false;
-            }
-
-            Flag oldFlag = flags.getFlag(flag.getKey());
-            if (oldFlag != null && oldFlag.getVersion() >= flag.getVersion()) {
-                return false;
-            }
-            updatedFlags = flags.withFlagUpdatedOrAdded(flag);
-            flags = updatedFlags;
-
-            String hashedContextId = LDUtil.urlSafeBase64HashedContextId(context);
-            String fingerprint = LDUtil.urlSafeBase64Hash(context);
-            environmentStore.setContextData(hashedContextId, fingerprint, updatedFlags);
-            index = index.updateTimestamp(hashedContextId, System.currentTimeMillis());
-            environmentStore.setIndex(index);
-        }
-
-        Collection<String> updatedFlag = Collections.singletonList(flag.getKey());
-
-        // We really should only be calling to listeners if the value has changed, but we left this
-        // unconditional out of fear that we'd uncover bugs in customer code as a result of
-        // conditionally notifying listeners
-        notifyAllFlagsListeners(updatedFlag);
-        notifyFlagListeners(updatedFlag);
-
-        return true;
+        return store.upsert(context, flag);
     }
 
     @VisibleForTesting
     void apply(@NonNull LDContext context, @NonNull ChangeSet<Map<String, Flag>> changeSet) {
-        switch (changeSet.getType()) {
-            case Full:
-                applyFullData(context, changeSet.getSelector(), changeSet.getData(), changeSet.shouldPersist());
-                break;
-            case Partial:
-                applyPartialData(context, changeSet.getSelector(), changeSet.getData(), changeSet.shouldPersist());
-                break;
-            case None:
-            default:
-                break;
-        }
-    }
-
-    private void applyFullData(
-            @NonNull LDContext context,
-            @NonNull Selector selector,
-            Map<String, Flag> items,
-            boolean shouldPersist
-    ) {
-        EnvironmentData newData = EnvironmentData.usingExistingFlagsMap(items);
-        EnvironmentData oldData;
-
-        synchronized (lock) {
-            if (!context.equals(currentContext)) {
-                return;
-            }
-            currentSelector = selector;
-            oldData = flags;
-            flags = newData;
-
-            if (shouldPersist) {
-                String contextId = LDUtil.urlSafeBase64HashedContextId(context);
-                String fingerprint = LDUtil.urlSafeBase64Hash(context);
-                List<String> removedContextIds = new ArrayList<>();
-                ContextIndex newIndex = index.updateTimestamp(contextId, System.currentTimeMillis())
-                        .prune(maxCachedContexts, removedContextIds);
-                index = newIndex;
-
-                for (String removedContextId : removedContextIds) {
-                    environmentStore.removeContextData(removedContextId);
-                    logger.debug("Removed flag data for context {} from persistent store", removedContextId);
-                }
-
-                environmentStore.setContextData(contextId, fingerprint, newData);
-                environmentStore.setIndex(newIndex);
-
-                if (logger.isEnabled(LDLogLevel.DEBUG)) {
-                    logger.debug("Stored context index is now: {}", newIndex.toJson());
-                }
-                logger.debug("Updated flag data for context {} in persistent store", contextId);
-            }
-        }
-
-        // Determine which flags were updated and notify listeners, if any.
-        // If the flag is new or the value has changed, notify. This logic can be run if
-        // the context changes, which can result in an evaluation change even if the version
-        // of the flag stays the same. You will notice this logic slightly differs from
-        // upsert. Upsert should only be calling to listeners if the value has changed,
-        // but we left upsert alone out of fear that we'd uncover bugs in customer code
-        // if we added conditionals in upsert.
-        Set<String> updatedFlagKeys = new HashSet<>();
-        for (Flag newFlag : newData.values()) {
-            Flag oldFlag = oldData.getFlag(newFlag.getKey());
-            if (oldFlag == null || !oldFlag.getValue().equals(newFlag.getValue())) {
-                updatedFlagKeys.add(newFlag.getKey());
-            }
-        }
-        for (Flag oldFlag : oldData.values()) {
-            if (newData.getFlag(oldFlag.getKey()) == null) {
-                updatedFlagKeys.add(oldFlag.getKey());
-            }
-        }
-        notifyAllFlagsListeners(updatedFlagKeys);
-        notifyFlagListeners(updatedFlagKeys);
-    }
-
-    private void applyPartialData(
-            @NonNull LDContext context,
-            @NonNull Selector selector,
-            Map<String, Flag> items,
-            boolean shouldPersist
-    ) {
-        EnvironmentData updatedFlags;
-        Set<String> updatedFlagKeys = new HashSet<>();
-
-        synchronized (lock) {
-            if (!context.equals(currentContext)) {
-                return;
-            }
-            currentSelector = selector;
-            Map<String, Flag> merged = new HashMap<>(flags.getAll());
-            for (Map.Entry<String, Flag> entry : items.entrySet()) {
-                merged.put(entry.getKey(), entry.getValue());
-                updatedFlagKeys.add(entry.getKey());
-            }
-            updatedFlags = EnvironmentData.usingExistingFlagsMap(merged);
-            flags = updatedFlags;
-
-            if (shouldPersist) {
-                String hashedContextId = LDUtil.urlSafeBase64HashedContextId(context);
-                String fingerprint = LDUtil.urlSafeBase64Hash(context);
-                environmentStore.setContextData(hashedContextId, fingerprint, updatedFlags);
-                index = index.updateTimestamp(hashedContextId, System.currentTimeMillis());
-                environmentStore.setIndex(index);
-            }
-        }
-
-        notifyAllFlagsListeners(updatedFlagKeys);
-        notifyFlagListeners(updatedFlagKeys);
+        store.apply(context, changeSet);
     }
 
     @VisibleForTesting
     @NonNull
     Selector getSelector() {
-        synchronized (lock) {
-            return currentSelector;
-        }
+        return store.getSelector();
     }
 
     public void registerListener(String key, FeatureFlagChangeListener listener) {
@@ -423,7 +245,15 @@ final class ContextDataManager {
      */
     @VisibleForTesting
     public @Nullable EnvironmentData getStoredData(LDContext context) {
-        return environmentStore.getContextData(LDUtil.urlSafeBase64HashedContextId(context));
+        Map<String, Flag> stored = store.getStoredData(context);
+        return stored == null ? null : EnvironmentData.usingExistingFlagsMap(stored);
+    }
+
+    private void onUpdate(FlagStore.Update<Flag> update) {
+        // A full update reports the flags whose value changed; an upsert or a partial update reports
+        // every flag it wrote.
+        notifyAllFlagsListeners(update.getKeys());
+        notifyFlagListeners(update.getKeys());
     }
 
     private void notifyFlagListeners(Collection<String> updatedFlagKeys) {
@@ -471,6 +301,39 @@ final class ContextDataManager {
         });
     }
 
+    /** Android's flags, as core's {@link FlagStore} sees them. */
+    private static final FlagStore.FlagModel<Flag> FLAG_MODEL = new FlagStore.FlagModel<Flag>() {
+        @Override
+        public String getKey(Flag flag) {
+            return flag.getKey();
+        }
+
+        @Override
+        public int getVersion(Flag flag) {
+            return flag.getVersion();
+        }
+
+        @Override
+        public boolean isDeleted(Flag flag) {
+            return flag.isDeleted();
+        }
+
+        @Override
+        public LDValue getValue(Flag flag) {
+            return flag.getValue();
+        }
+
+        @Override
+        public String serialize(Map<String, Flag> flags) {
+            return EnvironmentData.usingExistingFlagsMap(flags).toJson();
+        }
+
+        @Override
+        public Map<String, Flag> deserialize(String json) throws SerializationException {
+            return EnvironmentData.fromJson(json).getAll();
+        }
+    };
+
     /**
      * Listener interface for context switch events.
      * <p>
@@ -511,52 +374,37 @@ final class ContextDataManager {
      * {@link #getSelector()} returns {@link Selector#EMPTY}. This prevents old data sources
      * (which may still be running asynchronously after a context switch) from writing stale
      * data or reading selectors that belong to a different context.
+     * <p>
+     * It wraps a core {@link FlagStore.View}, which does the gating.
      */
     final class ContextDataManagerView implements TransactionalDataStore, SelectorSource {
+        private final FlagStore<Flag>.View view;
 
-        private boolean valid = true;
+        ContextDataManagerView(FlagStore<Flag>.View view) {
+            this.view = view;
+        }
 
         void invalidate() {
-            valid = false;
+            view.invalidate();
         }
 
         public void init(@NonNull LDContext context, @NonNull Map<String, Flag> items) {
-            synchronized (lock) {
-                if (!valid) {
-                    return;
-                }
-                initData(context, EnvironmentData.usingExistingFlagsMap(items));
-            }
+            view.init(context, items);
         }
 
         public boolean upsert(@NonNull LDContext context, @NonNull Flag flag) {
-            synchronized (lock) {
-                if (!valid) {
-                    return false;
-                }
-                return ContextDataManager.this.upsert(context, flag);
-            }
+            return view.upsert(context, flag);
         }
 
         @Override
         public void apply(@NonNull LDContext context, @NonNull ChangeSet<Map<String, Flag>> changeSet) {
-            synchronized (lock) {
-                if (!valid) {
-                    return;
-                }
-                ContextDataManager.this.apply(context, changeSet);
-            }
+            view.apply(context, changeSet);
         }
 
         @Override
         @NonNull
         public Selector getSelector() {
-            synchronized (lock) {
-                if (!valid) {
-                    return Selector.EMPTY;
-                }
-                return ContextDataManager.this.getSelector();
-            }
+            return view.getSelector();
         }
     }
 }
