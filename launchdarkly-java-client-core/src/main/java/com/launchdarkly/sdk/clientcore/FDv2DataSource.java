@@ -47,8 +47,12 @@ public class FDv2DataSource<F> {
     public static final long DEFAULT_FALLBACK_TIMEOUT_MILLIS = TimeUnit.MINUTES.toMillis(2);
 
     /**
-     * Default recovery timeout of 5 minutes.
+     * Default time a synchronizer may run without a valid result, from its start, before the data source falls
+     * back to the next one: the "10s not initialized" fallback condition of DATASYSTEM v2's fallback sequence.
      */
+    public static final long DEFAULT_FALLBACK_NOT_VALID_MILLIS = TimeUnit.SECONDS.toMillis(10);
+
+    /** Default time on a fallback synchronizer before recovering to the primary one (CSFDV2 8.2.1). */
     public static final long DEFAULT_RECOVERY_TIMEOUT_MILLIS = TimeUnit.MINUTES.toMillis(5);
 
     /**
@@ -74,6 +78,7 @@ public class FDv2DataSource<F> {
     private final List<SourceFactory<Initializer<F>>> cacheInitializers;
     private final SourceManager<F> sourceManager;
     private final long fallbackTimeoutMillis;
+    private final long fallbackNotValidMillis;
     private final long recoveryTimeoutMillis;
     private final long parkInitialDelayMillis;
     private final long parkMaxDelayMillis;
@@ -141,6 +146,37 @@ public class FDv2DataSource<F> {
             long failoverDelayMillis,
             long defaultFDv1FallbackTtlMillis
     ) {
+        this(evaluationContext, cacheInitializers, initializers, synchronizers, fdv1FallbackSynchronizer,
+                dataSourceUpdateSink, sharedExecutor, failures, logger, fallbackTimeoutMillis,
+                DEFAULT_FALLBACK_NOT_VALID_MILLIS, recoveryTimeoutMillis, parkInitialDelayMillis, parkMaxDelayMillis,
+                failoverDelayMillis, defaultFDv1FallbackTtlMillis);
+    }
+
+    /**
+     * Like the other constructor, with the time a synchronizer may run without a valid result before the data
+     * source falls back to the next one.
+     *
+     * @param fallbackNotValidMillis milliseconds from a synchronizer's start without a valid result before falling
+     *                               back to the next synchronizer
+     */
+    public FDv2DataSource(
+            LDContext evaluationContext,
+            List<SourceFactory<Initializer<F>>> cacheInitializers,
+            List<SourceFactory<Initializer<F>>> initializers,
+            List<SourceFactory<Synchronizer<F>>> synchronizers,
+            SourceFactory<Synchronizer<F>> fdv1FallbackSynchronizer,
+            FDv2DataSourceSink<F> dataSourceUpdateSink,
+            Executor sharedExecutor,
+            SourceFailures failures,
+            LDLogger logger,
+            long fallbackTimeoutMillis,
+            long fallbackNotValidMillis,
+            long recoveryTimeoutMillis,
+            long parkInitialDelayMillis,
+            long parkMaxDelayMillis,
+            long failoverDelayMillis,
+            long defaultFDv1FallbackTtlMillis
+    ) {
         this.evaluationContext = evaluationContext;
         this.dataSourceUpdateSink = dataSourceUpdateSink;
         this.failures = failures;
@@ -160,6 +196,7 @@ public class FDv2DataSource<F> {
         // note that the source manager only uses the general initializers and not the cache initializers
         this.sourceManager = new SourceManager<>(allSynchronizers, new ArrayList<>(initializers));
         this.fallbackTimeoutMillis = fallbackTimeoutMillis;
+        this.fallbackNotValidMillis = fallbackNotValidMillis;
         this.recoveryTimeoutMillis = recoveryTimeoutMillis;
         this.parkInitialDelayMillis = parkInitialDelayMillis;
         this.parkMaxDelayMillis = parkMaxDelayMillis;
@@ -739,7 +776,9 @@ public class FDv2DataSource<F> {
                     boolean canRecover = canFallBack && !sourceManager.isPrimeSynchronizer();
                     MonotonicTime recoveryTime = canRecover
                             ? MonotonicTime.now().plusMillis(recoveryTimeoutMillis) : null;
-                    MonotonicTime fallbackTime = null;
+                    // A synchronizer that produces nothing valid soon after it starts is treated as failing.
+                    MonotonicTime fallbackTime = canFallBack
+                            ? MonotonicTime.now().plusMillis(fallbackNotValidMillis) : null;
                     // True once the loop has seen the deadline pass.
                     boolean recoveryMet = false;
                     boolean fallbackMet = false;
@@ -790,9 +829,11 @@ public class FDv2DataSource<F> {
                                                         synchronizer.name(),
                                                         status.getState()
                                                 );
-                                                // The fallback timeout runs from the first interruption.
-                                                if (canFallBack && fallbackTime == null) {
-                                                    fallbackTime = MonotonicTime.now().plusMillis(fallbackTimeoutMillis);
+                                                // The fallback timeout runs from the first interruption, unless the
+                                                // not-valid timeout from the start comes sooner.
+                                                if (canFallBack) {
+                                                    fallbackTime = earliest(fallbackTime,
+                                                            MonotonicTime.now().plusMillis(fallbackTimeoutMillis));
                                                 }
                                                 sink.setStatus(FDv2DataSourceSink.State.INTERRUPTED, status.getError());
                                                 break;
