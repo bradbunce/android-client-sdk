@@ -10,13 +10,17 @@ import com.launchdarkly.sdk.android.integrations.Hook;
 import com.launchdarkly.sdk.android.integrations.IdentifySeriesContext;
 import com.launchdarkly.sdk.android.integrations.IdentifySeriesResult;
 import com.launchdarkly.sdk.android.integrations.TrackSeriesContext;
+import com.launchdarkly.sdk.clientcore.HookStages;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
+/**
+ * Runs the SDK's hooks around evaluations, identifies and track calls. How the stages run, in what order, with
+ * what series data, and how a failing hook is logged, is java-client-core's {@link HookStages}; this builds the
+ * series contexts and calls the hooks.
+ */
 public class HookRunner {
     @FunctionalInterface
     public interface EvaluationMethod {
@@ -28,15 +32,10 @@ public class HookRunner {
         void invoke(IdentifySeriesResult result);
     }
 
-    private static final String UNKNOWN_HOOK_NAME = "unknown hook";
+    // Metadata that is null or throws is logged, and the hook is named "unknown hook".
+    private static final HookStages.NameReader<Hook> NAMES = hook -> hook.getMetadata().getName();
 
-    private final LDLogger logger;
-    /**
-     * The hooks to run, which is replaced rather than modified so that a caller of {@link #addHook(Hook)} on one thread
-     * cannot be seen half way by a series running on another. Every method that runs hooks reads this once into a local
-     * and works from that, so the hooks a series ends with are the hooks it began with.
-     */
-    private volatile List<Hook> hooks;
+    private final HookStages<Hook> stages;
 
     // Handed to every evaluation series context, which calls it only if a hook asks what the
     // evaluation's result identifies. Dedupe is the only thing that asks, and only a hook that has
@@ -53,19 +52,8 @@ public class HookRunner {
 
     public HookRunner(LDLogger logger, List<Hook> initialHooks,
                       EvaluationExposureKeySupplier exposureKeySupplier) {
-        this.logger = logger;
+        this.stages = new HookStages<>(logger, NAMES, initialHooks);
         this.exposureKeySupplier = exposureKeySupplier;
-        this.hooks = Collections.unmodifiableList(new ArrayList<>(initialHooks));
-    }
-
-    private String getHookName(Hook hook) {
-        try {
-            String name = hook.getMetadata().getName();
-            return (name == null || name.isEmpty()) ? UNKNOWN_HOOK_NAME : name;
-        } catch (Exception e) {
-            logger.error("Exception thrown getting metadata for hook. Unable to get hook name.");
-            return UNKNOWN_HOOK_NAME;
-        }
     }
 
     /**
@@ -73,7 +61,7 @@ public class HookRunner {
      *
      * @param hook the hook to add
      */
-    public synchronized void addHook(Hook hook) {
+    public void addHook(Hook hook) {
         addHooks(Collections.singletonList(hook));
     }
 
@@ -86,14 +74,8 @@ public class HookRunner {
      *
      * @param hooksToAdd the hooks to add
      */
-    public synchronized void addHooks(Collection<Hook> hooksToAdd) {
-        if (hooksToAdd.isEmpty()) {
-            return;
-        }
-
-        List<Hook> updated = new ArrayList<>(hooks);
-        updated.addAll(hooksToAdd);
-        hooks = Collections.unmodifiableList(updated);
+    public void addHooks(Collection<Hook> hooksToAdd) {
+        stages.addHooks(hooksToAdd);
     }
 
     /**
@@ -111,91 +93,42 @@ public class HookRunner {
      *             result the evaluation returns rather than about a later read of the store
      */
     public EvaluationDetail<LDValue> withEvaluation(String method, String key, LDContext context, LDValue defaultValue, DataModel.Flag flag, EvaluationMethod evalMethod) {
-        List<Hook> hooks = this.hooks;
-        if (hooks.isEmpty()) {
+        if (stages.snapshot().isEmpty()) {
             return evalMethod.evaluate();
         }
 
-        List<Map<String, Object>> seriesDataList = new ArrayList<>(hooks.size());
         EvaluationSeriesContext seriesContext =
                 new EvaluationSeriesContext(method, key, context, defaultValue, exposureKeySupplier, flag);
-        for (int i = 0; i < hooks.size(); i++) {
-            Hook currentHook = hooks.get(i);
-            try {
-                Map<String, Object> seriesData = currentHook.beforeEvaluation(seriesContext, Collections.unmodifiableMap(Collections.emptyMap()));
-                seriesDataList.add(Collections.unmodifiableMap(seriesData));
-            } catch (Exception e) {
-                seriesDataList.add(Collections.unmodifiableMap(Collections.emptyMap()));
-                logger.error("During evaluation of flag \"{}\". Stage \"beforeEvaluation\" of hook \"{}\" reported error: {}", key, getHookName(currentHook), e.toString());
-            }
-        }
-
+        HookStages<Hook>.Series series = stages.begin(HookStages.evaluationOf(key), "beforeEvaluation",
+                (hook, data) -> hook.beforeEvaluation(seriesContext, data));
         EvaluationDetail<LDValue> result = evalMethod.evaluate();
-
-        // Invoke hooks in reverse order and give them back the series data they gave us.
-        for (int i = hooks.size() - 1; i >= 0; i--) {
-            Hook currentHook = hooks.get(i);
-            try {
-                currentHook.afterEvaluation(seriesContext, seriesDataList.get(i), result);
-            } catch (Exception e) {
-                logger.error("During evaluation of flag \"{}\". Stage \"afterEvaluation\" of hook \"{}\" reported error: {}", key, getHookName(currentHook), e.toString());
-            }
-        }
-
+        series.end("afterEvaluation", (hook, data) -> hook.afterEvaluation(seriesContext, data, result));
         return result;
     }
 
     public AfterIdentifyMethod identify(LDContext context, Integer timeout) {
-        // The returned method runs when the identify completes, which is a round trip later, so it closes over these
-        // hooks rather than reading the field again: otherwise a hook added in between would be given an "after" stage
-        // for a series whose "before" stage it was never in.
-        List<Hook> hooks = this.hooks;
-        if (hooks.isEmpty()) {
+        // The returned method runs when the identify completes, which is a round trip later, and ends the series
+        // with the hooks it began with: a hook added in between is never given an "after" stage for a series whose
+        // "before" stage it was never in.
+        if (stages.snapshot().isEmpty()) {
             return (IdentifySeriesResult result) -> {};
         }
 
-        List<Map<String, Object>> seriesDataList = new ArrayList<>(hooks.size());
         IdentifySeriesContext seriesContext = new IdentifySeriesContext(context, timeout);
-        for (int i = 0; i < hooks.size(); i++) {
-            Hook currentHook = hooks.get(i);
-            try {
-                Map<String, Object> seriesData = currentHook.beforeIdentify(seriesContext, Collections.unmodifiableMap(Collections.emptyMap()));
-                seriesDataList.add(Collections.unmodifiableMap(seriesData));
-            } catch (Exception e) {
-                seriesDataList.add(Collections.unmodifiableMap(Collections.emptyMap()));
-                logger.error("During identify with context \"{}\". Stage \"beforeIdentify\" of hook \"{}\" reported error: {}", context.getKey(), getHookName(currentHook), e.toString());
-            }
-        }
-
-        return (IdentifySeriesResult result) -> {
-            // Invoke hooks in reverse order and give them back the series data they gave us.
-            for (int i = hooks.size() - 1; i >= 0; i--) {
-                Hook currentHook = hooks.get(i);
-                try {
-                    currentHook.afterIdentify(seriesContext, seriesDataList.get(i), result);
-                } catch (Exception e) {
-                    logger.error("During identify with context \"{}\". Stage \"afterIdentify\" of hook \"{}\" reported error: {}", context.getKey(), getHookName(currentHook), e.toString());
-                }
-            }
-        };
+        HookStages<Hook>.Series series = stages.begin(HookStages.IDENTIFY, "beforeIdentify",
+                (hook, data) -> hook.beforeIdentify(seriesContext, data));
+        return (IdentifySeriesResult result) ->
+                series.end("afterIdentify", (hook, data) -> hook.afterIdentify(seriesContext, data, result));
     }
 
     public void afterTrack(String key, LDContext context, LDValue data, Double metricValue) {
-        List<Hook> hooks = this.hooks;
-        if (hooks.isEmpty()) {
+        if (stages.snapshot().isEmpty()) {
             return;
         }
 
         TrackSeriesContext seriesContext = new TrackSeriesContext(key, context, data, metricValue);
         // The track series has only an "after" stage, so hooks run in registration order, as required by
         // the shared SDK contract tests (unlike afterEvaluation/afterIdentify, which run in reverse).
-        for (int i = 0; i < hooks.size(); i++) {
-            Hook currentHook = hooks.get(i);
-            try {
-                currentHook.afterTrack(seriesContext);
-            } catch (Exception e) {
-                logger.error("During tracking of event \"{}\". Stage \"afterTrack\" of hook \"{}\" reported error: {}", key, getHookName(currentHook), e.toString());
-            }
-        }
+        stages.runStage(HookStages.trackingOf(key), "afterTrack", hook -> hook.afterTrack(seriesContext));
     }
 }

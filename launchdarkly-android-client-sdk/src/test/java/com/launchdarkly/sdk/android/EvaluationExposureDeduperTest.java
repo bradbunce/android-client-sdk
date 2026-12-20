@@ -180,6 +180,15 @@ public class EvaluationExposureDeduperTest {
     }
 
     @Test
+    public void recordsAgainWhenTheClockGoesBackwards() {
+        EvaluationExposureDeduper deduper = new EvaluationExposureDeduper(1_000);
+        assertTrue(deduper.shouldRecord(key("a"), 5_000));
+        assertFalse(deduper.shouldRecord(key("a"), 5_999));
+        assertTrue(deduper.shouldRecord(key("a"), 4_000));
+        assertFalse(deduper.shouldRecord(key("a"), 4_999));
+    }
+
+    @Test
     public void recordsAgainAfterReset() {
         EvaluationExposureDeduper deduper = new EvaluationExposureDeduper(100);
         assertTrue(deduper.shouldRecord(key("a"), 1000));

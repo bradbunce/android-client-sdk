@@ -348,7 +348,7 @@ public class DedupingHookTest {
 
         evaluate(runner);
 
-        logging.assertErrorLogged("During evaluation of flag \"test-flag\". Stage \"beforeEvaluation\" "
+        logging.assertErrorLogged("During evaluation of flag \"test-flag\", stage \"beforeEvaluation\" "
                 + "of hook \"throwing-hook\" reported error: java.lang.RuntimeException: Hook error");
     }
 }

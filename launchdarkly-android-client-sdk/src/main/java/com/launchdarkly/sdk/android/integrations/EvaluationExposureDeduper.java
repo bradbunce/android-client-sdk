@@ -1,8 +1,6 @@
 package com.launchdarkly.sdk.android.integrations;
 
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Objects;
+import com.launchdarkly.sdk.clientcore.ExposureWindows;
 
 /**
  * Decides whether a hook should be told about an evaluation, so that repeated evaluations resolving
@@ -43,11 +41,8 @@ public class EvaluationExposureDeduper {
      */
     public static final int DEFAULT_WINDOW_MILLIS = 600_000;
 
-    private final long windowMillis;
-
-    // Last result reported for each flag, per environment. Entries stay until reset().
-    // Accessed only from the synchronized methods on this instance.
-    private final Map<TrackedFlag, LastReported> lastReported = new HashMap<>();
+    // The last result reported for each flag, per environment. Entries stay until reset().
+    private final ExposureWindows<EvaluationExposureKey> windows;
 
     /**
      * Creates a deduper with a window of {@link #DEFAULT_WINDOW_MILLIS}.
@@ -61,7 +56,7 @@ public class EvaluationExposureDeduper {
      *                     deduplication, so every evaluation reaches the hook
      */
     public EvaluationExposureDeduper(int windowMillis) {
-        this.windowMillis = windowMillis;
+        this.windows = new ExposureWindows<>(windowMillis);
     }
 
     /**
@@ -71,7 +66,7 @@ public class EvaluationExposureDeduper {
      * {@link DedupingHook} calls this once per evaluation. This implementation answers true when the flag
      * is reporting a different result than it last did, and when the window has elapsed on the result
      * it is repeating. See {@link EvaluationExposureKey} for what makes two evaluations the same
-     * result.
+     * result. A reading earlier than the one the window started at counts as the window having elapsed.
      *
      * @param key the key identifying the evaluation result
      * @param nowMillis a reading of a clock that counts from an arbitrary point, in milliseconds.
@@ -82,22 +77,7 @@ public class EvaluationExposureDeduper {
      * @return true if the hook should observe this evaluation, false if it should be suppressed
      */
     public synchronized boolean shouldRecord(EvaluationExposureKey key, long nowMillis) {
-        if (windowMillis <= 0) {
-            return true;
-        }
-
-        TrackedFlag flag = new TrackedFlag(key);
-        LastReported reported = lastReported.get(flag);
-        if (reported == null) {
-            lastReported.put(flag, new LastReported(key, nowMillis));
-            return true;
-        }
-        if (reported.atMillis > nowMillis - windowMillis && reported.isSameResultAs(key)) {
-            return false;
-        }
-
-        reported.update(key, nowMillis);
-        return true;
+        return windows.shouldRecord(key.getMobileKeyHash(), key.getFlagKey(), key, nowMillis);
     }
 
     /**
@@ -105,69 +85,6 @@ public class EvaluationExposureDeduper {
      * {@link DedupingHook} calls this when the evaluation context changes.
      */
     public synchronized void reset() {
-        lastReported.clear();
-    }
-
-    /**
-     * The flag a record belongs to. The environment is part of it because a hook set on the
-     * configuration is one instance shared by the clients for every environment in
-     * {@code secondaryMobileKeys}: were the environments to share a record, each would look like the
-     * other having changed its result, and neither would ever be suppressed.
-     */
-    private static final class TrackedFlag {
-        private final String mobileKeyHash;
-        private final String flagKey;
-
-        TrackedFlag(EvaluationExposureKey key) {
-            this.mobileKeyHash = key.getMobileKeyHash();
-            this.flagKey = key.getFlagKey();
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            if (this == other) {
-                return true;
-            }
-            if (!(other instanceof TrackedFlag)) {
-                return false;
-            }
-
-            TrackedFlag o = (TrackedFlag) other;
-            return Objects.equals(flagKey, o.flagKey)
-                    && Objects.equals(mobileKeyHash, o.mobileKeyHash);
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * Objects.hashCode(mobileKeyHash) + Objects.hashCode(flagKey);
-        }
-    }
-
-    /**
-     * The result a flag last reported, and when. Mutable so that a flag costs one record for as long
-     * as it is tracked, however often its result changes.
-     */
-    private static final class LastReported {
-        private EvaluationExposureKey key;
-        private long atMillis;
-
-        LastReported(EvaluationExposureKey key, long atMillis) {
-            update(key, atMillis);
-        }
-
-        void update(EvaluationExposureKey key, long atMillis) {
-            this.key = key;
-            this.atMillis = atMillis;
-        }
-
-        /**
-         * Holding the key rather than a copy of the components that describe its result is what keeps
-         * this from having to be revisited whenever {@link EvaluationExposureKey} gains one. The
-         * environment and flag key it also compares are equal by the time this is asked, since a
-         * record is only ever found under the {@link TrackedFlag} they make up.
-         */
-        boolean isSameResultAs(EvaluationExposureKey key) {
-            return this.key.equals(key);
-        }
+        windows.reset();
     }
 }

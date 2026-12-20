@@ -197,7 +197,7 @@ public class HookRunnerTest extends EasyMockSupport {
 
         verifyAll();
         assertSame(evaluationResult, result);
-        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\". Stage \"beforeEvaluation\" of hook \"TestHook\" reported error: %s", key, exception));
+        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\", stage \"beforeEvaluation\" of hook \"TestHook\" reported error: %s", key, exception));
     }
 
     @Test
@@ -238,6 +238,27 @@ public class HookRunnerTest extends EasyMockSupport {
 
         verifyAll();
         assertSame(evaluationResult, result);
+        logging.assertNothingLogged();
+    }
+
+    @Test
+    public void givesAnAfterStageEmptyDataWhenItsBeforeStageReturnsNull() {
+        String method = "testMethod";
+        String key = "test-flag";
+        LDContext context = LDContext.create("user-123");
+        LDValue defaultValue = LDValue.of(false);
+
+        EvaluationDetail<LDValue> evaluationResult = EvaluationDetail.fromValue(LDValue.of(true), 1, EvaluationReason.off());
+        EvaluationSeriesContext seriesContext = new EvaluationSeriesContext(method, key, context, defaultValue);
+        HookRunner.EvaluationMethod evaluationMethod = () -> evaluationResult;
+
+        expect(testHook.beforeEvaluation(seriesContext, Collections.emptyMap())).andReturn(null);
+        expect(testHook.afterEvaluation(seriesContext, Collections.emptyMap(), evaluationResult)).andReturn(null);
+        replayAll();
+
+        hookRunner.withEvaluation(method, key, context, defaultValue, evaluationMethod);
+
+        verifyAll();
         logging.assertNothingLogged();
     }
 
@@ -315,7 +336,7 @@ public class HookRunnerTest extends EasyMockSupport {
         afterIdentifyMethod.invoke(identifyResult);
 
         verifyAll();
-        logging.assertErrorLogged(String.format("During identify with context \"%s\". Stage \"beforeIdentify\" of hook \"TestHook\" reported error: %s", context.getKey(), exception));
+        logging.assertErrorLogged(String.format("During identify, stage \"beforeIdentify\" of hook \"TestHook\" reported error: %s", exception));
     }
 
     @Test
@@ -425,7 +446,7 @@ public class HookRunnerTest extends EasyMockSupport {
         hookRunner.afterTrack(key, context, data, metricValue);
 
         verifyAll();
-        logging.assertErrorLogged(String.format("During tracking of event \"%s\". Stage \"afterTrack\" of hook \"TestHook\" reported error: %s", key, exception));
+        logging.assertErrorLogged(String.format("During tracking of event \"%s\", stage \"afterTrack\" of hook \"TestHook\" reported error: %s", key, exception));
     }
 
     @Test
@@ -656,7 +677,7 @@ public class HookRunnerTest extends EasyMockSupport {
         verifyAll();
         assertSame(evaluationResult, result);
         logging.assertErrorLogged("Exception thrown getting metadata for hook. Unable to get hook name.");
-        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\". Stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
+        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\", stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
     }
 
     @Test
@@ -681,7 +702,7 @@ public class HookRunnerTest extends EasyMockSupport {
         verifyAll();
         assertSame(evaluationResult, result);
         logging.assertErrorLogged("Exception thrown getting metadata for hook. Unable to get hook name.");
-        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\". Stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
+        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\", stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
     }
 
     @Test
@@ -705,7 +726,7 @@ public class HookRunnerTest extends EasyMockSupport {
 
         verifyAll();
         assertSame(evaluationResult, result);
-        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\". Stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
+        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\", stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
     }
 
     @Test
@@ -729,6 +750,6 @@ public class HookRunnerTest extends EasyMockSupport {
 
         verifyAll();
         assertSame(evaluationResult, result);
-        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\". Stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
+        logging.assertErrorLogged(String.format("During evaluation of flag \"%s\", stage \"beforeEvaluation\" of hook \"unknown hook\" reported error: %s", key, exception));
     }
 }
