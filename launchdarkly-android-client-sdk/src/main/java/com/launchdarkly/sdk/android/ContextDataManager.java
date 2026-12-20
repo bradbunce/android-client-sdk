@@ -186,7 +186,7 @@ final class ContextDataManager {
      */
     @VisibleForTesting
     boolean upsert(@NonNull LDContext context, @NonNull Flag flag) {
-        return store.upsert(context, flag);
+        return store.upsert(context, flag.getKey(), flag);
     }
 
     @VisibleForTesting
@@ -304,11 +304,6 @@ final class ContextDataManager {
     /** Android's flags, as core's {@link FlagStore} sees them. */
     private static final FlagStore.FlagModel<Flag> FLAG_MODEL = new FlagStore.FlagModel<Flag>() {
         @Override
-        public String getKey(Flag flag) {
-            return flag.getKey();
-        }
-
-        @Override
         public int getVersion(Flag flag) {
             return flag.getVersion();
         }
@@ -393,7 +388,7 @@ final class ContextDataManager {
         }
 
         public boolean upsert(@NonNull LDContext context, @NonNull Flag flag) {
-            return view.upsert(context, flag);
+            return view.upsert(context, flag.getKey(), flag);
         }
 
         @Override

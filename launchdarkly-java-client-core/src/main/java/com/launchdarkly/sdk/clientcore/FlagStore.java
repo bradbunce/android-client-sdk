@@ -32,11 +32,8 @@ import java.util.Set;
  * @param <F> the SDK's flag type
  */
 public final class FlagStore<F> {
-    /** What the store needs to know about an SDK's flags. */
+    /** What the store needs to know about an SDK's flags. Keys come from the maps that hold them. */
     public interface FlagModel<F> {
-        /** @return the flag's key */
-        String getKey(F flag);
-
         /** @return the version that decides whether an upsert replaces a flag */
         int getVersion(F flag);
 
@@ -155,9 +152,20 @@ public final class FlagStore<F> {
      * @return the new view, or null if the context is already current
      */
     public View switchContext(LDContext context, boolean skipCacheLoad) {
+        return switchContext(context, skipCacheLoad, false);
+    }
+
+    /**
+     * Like {@link #switchContext(LDContext, boolean)}, but {@code evenIfCurrent} starts over for the
+     * current context too: a new view, an empty selector, and its stored flags loaded again. For an SDK
+     * whose identify always restarts its data sources.
+     *
+     * @return the new view, or null if the context is already current and {@code evenIfCurrent} is false
+     */
+    public View switchContext(LDContext context, boolean skipCacheLoad, boolean evenIfCurrent) {
         View newView;
         synchronized (lock) {
-            if (context.equals(currentContext)) {
+            if (!evenIfCurrent && context.equals(currentContext)) {
                 return null;
             }
             currentView.invalidate();
@@ -206,9 +214,9 @@ public final class FlagStore<F> {
             if (model.isDeleted(f)) {
                 // At least one is deleted, so copy the rest.
                 Map<String, F> filtered = new HashMap<>();
-                for (F f1 : data.values()) {
-                    if (!model.isDeleted(f1)) {
-                        filtered.put(model.getKey(f1), f1);
+                for (Map.Entry<String, F> e : data.entrySet()) {
+                    if (!model.isDeleted(e.getValue())) {
+                        filtered.put(e.getKey(), e.getValue());
                     }
                 }
                 return Collections.unmodifiableMap(filtered);
@@ -250,23 +258,23 @@ public final class FlagStore<F> {
      *
      * @return true if the flag was written
      */
-    public boolean upsert(LDContext context, F flag) {
+    public boolean upsert(LDContext context, String key, F flag) {
         Update<F> update;
         synchronized (lock) {
             if (!context.equals(currentContext)) {
                 return false;
             }
-            F oldFlag = flags.get(model.getKey(flag));
+            F oldFlag = flags.get(key);
             if (oldFlag != null && model.getVersion(oldFlag) >= model.getVersion(flag)) {
                 return false;
             }
             Map<String, F> before = flags;
             Map<String, F> updated = new HashMap<>(before);
-            updated.put(model.getKey(flag), flag);
+            updated.put(key, flag);
             flags = Collections.unmodifiableMap(updated);
             storeAndTouch(context, flags);
             update = new Update<>(false, before, flags,
-                    Collections.singletonList(model.getKey(flag)));
+                    Collections.singletonList(key));
         }
         updateListener.onUpdate(update);
         return true;
@@ -278,12 +286,16 @@ public final class FlagStore<F> {
      * changes nothing. The flags are stored if the change set allows it.
      */
     public void apply(LDContext context, ChangeSet<Map<String, F>> changeSet) {
+        // A change set without a selector has an empty one, and one without data has no flags.
+        Selector selector = changeSet.getSelector() == null ? Selector.EMPTY : changeSet.getSelector();
+        Map<String, F> data = changeSet.getData() == null ? Collections.<String, F>emptyMap()
+                : changeSet.getData();
         switch (changeSet.getType()) {
             case Full:
-                applyFullData(context, changeSet.getSelector(), changeSet.getData(), changeSet.shouldPersist());
+                applyFullData(context, selector, data, changeSet.shouldPersist());
                 break;
             case Partial:
-                applyPartialData(context, changeSet.getSelector(), changeSet.getData(), changeSet.shouldPersist());
+                applyPartialData(context, selector, data, changeSet.shouldPersist());
                 break;
             case None:
             default:
@@ -306,6 +318,21 @@ public final class FlagStore<F> {
      */
     public boolean replaceWithoutStoring(LDContext context, Map<String, F> newFlags) {
         return applyFullData(context, Selector.EMPTY, newFlags, false);
+    }
+
+    /**
+     * Replaces every flag before any context is current, as for bootstrap data the application can
+     * evaluate before identifying. Nothing is stored, and the selector is cleared.
+     */
+    public void preload(Map<String, F> newFlags) {
+        Map<String, F> newData = Collections.unmodifiableMap(newFlags);
+        Map<String, F> oldData;
+        synchronized (lock) {
+            currentSelector = Selector.EMPTY;
+            oldData = flags;
+            flags = newData;
+        }
+        updateListener.onUpdate(new Update<>(true, oldData, newData, changedKeys(oldData, newData)));
     }
 
     private boolean applyFullData(LDContext context, Selector selector, Map<String, F> items,
@@ -338,22 +365,28 @@ public final class FlagStore<F> {
                 logger.debug("Updated flag data for context {} in persistent store", contextId);
             }
         }
-        // A flag counts as changed if it is new, gone, or has a different value: after a context switch
-        // the same version can evaluate differently.
-        Set<String> updatedFlagKeys = new HashSet<>();
-        for (F newFlag : newData.values()) {
-            F oldFlag = oldData.get(model.getKey(newFlag));
-            if (oldFlag == null || !model.getValue(oldFlag).equals(model.getValue(newFlag))) {
-                updatedFlagKeys.add(model.getKey(newFlag));
-            }
-        }
-        for (F oldFlag : oldData.values()) {
-            if (newData.get(model.getKey(oldFlag)) == null) {
-                updatedFlagKeys.add(model.getKey(oldFlag));
-            }
-        }
-        updateListener.onUpdate(new Update<>(true, oldData, newData, updatedFlagKeys));
+        updateListener.onUpdate(new Update<>(true, oldData, newData, changedKeys(oldData, newData)));
         return true;
+    }
+
+    /**
+     * A flag counts as changed if it is new, gone, or has a different value: after a context switch the
+     * same version can evaluate differently.
+     */
+    private Set<String> changedKeys(Map<String, F> oldData, Map<String, F> newData) {
+        Set<String> updatedFlagKeys = new HashSet<>();
+        for (Map.Entry<String, F> e : newData.entrySet()) {
+            F oldFlag = oldData.get(e.getKey());
+            if (oldFlag == null || !model.getValue(oldFlag).equals(model.getValue(e.getValue()))) {
+                updatedFlagKeys.add(e.getKey());
+            }
+        }
+        for (String oldKey : oldData.keySet()) {
+            if (newData.get(oldKey) == null) {
+                updatedFlagKeys.add(oldKey);
+            }
+        }
+        return updatedFlagKeys;
     }
 
     private void applyPartialData(LDContext context, Selector selector, Map<String, F> items,
@@ -416,12 +449,12 @@ public final class FlagStore<F> {
         }
 
         /** @see FlagStore#upsert */
-        public boolean upsert(LDContext context, F flag) {
+        public boolean upsert(LDContext context, String key, F flag) {
             synchronized (lock) {
                 if (!valid) {
                     return false;
                 }
-                return FlagStore.this.upsert(context, flag);
+                return FlagStore.this.upsert(context, key, flag);
             }
         }
 
