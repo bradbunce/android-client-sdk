@@ -1,7 +1,6 @@
 package com.launchdarkly.sdk.android.integrations;
 
 import com.launchdarkly.sdk.ContextKind;
-import com.launchdarkly.sdk.EvaluationReason;
 import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.LDValue;
 import com.launchdarkly.sdk.android.ConnectionInformation;
@@ -11,8 +10,9 @@ import com.launchdarkly.sdk.android.subsystems.ClientContext;
 import com.launchdarkly.sdk.android.subsystems.ComponentConfigurer;
 import com.launchdarkly.sdk.android.subsystems.DataSource;
 import com.launchdarkly.sdk.android.subsystems.DataSourceUpdateSink;
+import com.launchdarkly.sdk.clientcore.TestFlags;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -47,9 +47,7 @@ import androidx.annotation.NonNull;
  * @since 4.0.0
  */
 public final class TestData implements ComponentConfigurer<DataSource> {
-    private final Object lock = new Object();
-    private final Map<String, Integer> currentFlagVersions = new HashMap<>();
-    private final Map<String, FlagBuilder> currentBuilders = new HashMap<>();
+    private final TestFlags flags = new TestFlags();
     private final List<DataSourceImpl> instances = new CopyOnWriteArrayList<>();
 
     /**
@@ -83,14 +81,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
      * @see #update(FlagBuilder)
      */
     public FlagBuilder flag(String key) {
-        FlagBuilder existingBuilder;
-        synchronized (lock) {
-            existingBuilder = currentBuilders.get(key);
-        }
-        if (existingBuilder != null) {
-            return new FlagBuilder(existingBuilder);
-        }
-        return new FlagBuilder(key).booleanFlag();
+        return new FlagBuilder(flags.rulesFor(key));
     }
 
     /**
@@ -110,22 +101,11 @@ public final class TestData implements ComponentConfigurer<DataSource> {
      * @see #flag(String)
      */
     public TestData update(FlagBuilder flagBuilder) {
-        String key = flagBuilder.key;
-        FlagBuilder clonedBuilder = new FlagBuilder(flagBuilder);
-        int newVersion;
-
-        synchronized (lock) {
-            int oldVersion = currentFlagVersions.containsKey(key) ?
-                    currentFlagVersions.get(key).intValue() : 0;
-            newVersion = oldVersion + 1;
-            currentFlagVersions.put(key, newVersion);
-            currentBuilders.put(key, clonedBuilder);
-        }
-
+        String key = flagBuilder.rules.getKey();
+        flags.update(flagBuilder.rules);
         for (DataSourceImpl instance: instances) {
-            instance.doUpdate(clonedBuilder, newVersion);
+            instance.doUpdate(key);
         }
-
         return this;
     }
 
@@ -133,28 +113,25 @@ public final class TestData implements ComponentConfigurer<DataSource> {
     public DataSource build(ClientContext clientContext) {
         DataSourceImpl instance = new DataSourceImpl(clientContext.getEvaluationContext(),
                 clientContext.getDataSourceUpdateSink());
-        synchronized (lock) {
-            instances.add(instance);
-        }
+        instances.add(instance);
         return instance;
     }
 
     private Map<String, Flag> makeInitData(LDContext context) {
-        Map<String, Flag> data = new HashMap<>();
-        synchronized (lock) {
-            for (Map.Entry<String, FlagBuilder> kv: currentBuilders.entrySet()) {
-                int version = currentFlagVersions.containsKey(kv.getKey()) ?
-                        currentFlagVersions.get(kv.getKey()).intValue() : 1;
-                data.put(kv.getKey(), kv.getValue().createFlag(version, context));
-            }
+        Map<String, Flag> data = new LinkedHashMap<>();
+        for (Map.Entry<String, TestFlags.Result> kv: flags.evaluateAll(context).entrySet()) {
+            data.put(kv.getKey(), toFlag(kv.getKey(), kv.getValue()));
         }
         return data;
     }
 
+    private static Flag toFlag(String key, TestFlags.Result result) {
+        return new Flag(key, result.getValue(), result.getVersion(), null, result.getVariation(),
+                false, false, null, result.getReason(), null);
+    }
+
     private void closedInstance(DataSourceImpl instance) {
-        synchronized (lock) {
-            instances.remove(instance);
-        }
+        instances.remove(instance);
     }
 
     /**
@@ -164,9 +141,6 @@ public final class TestData implements ComponentConfigurer<DataSource> {
      * @see TestData#update(FlagBuilder)
      */
     public static final class FlagBuilder {
-        private static final int TRUE_VARIATION_FOR_BOOLEAN = 0;
-        private static final int FALSE_VARIATION_FOR_BOOLEAN = 1;
-
         /**
          * A functional interface for use with {@link #variationFunc(VariationFunc)} or
          * {@link #variationIndexFunc(VariationFunc)}.
@@ -181,34 +155,10 @@ public final class TestData implements ComponentConfigurer<DataSource> {
             public T apply(LDContext context);
         }
 
-        final String key;
-        CopyOnWriteArrayList<LDValue> variations;
-        int defaultVariation;
-        Map<ContextKind, Map<String, Integer>> variationByContextKey;
-        VariationFunc<Integer> variationFunc;
+        final TestFlags.Rules rules;
 
-        private FlagBuilder(String key) {
-            this.key = key;
-            variations = new CopyOnWriteArrayList<>();
-            defaultVariation = 0;
-            variationByContextKey = new HashMap<>();
-        }
-
-        private FlagBuilder(FlagBuilder from) {
-            this.key = from.key;
-            this.variations = new CopyOnWriteArrayList<>(from.variations);
-            this.defaultVariation = from.defaultVariation;
-            this.variationByContextKey = new HashMap<>();
-            for (Map.Entry<ContextKind, Map<String, Integer>> kv: from.variationByContextKey.entrySet()) {
-                this.variationByContextKey.put(kv.getKey(), new HashMap<>(kv.getValue()));
-            }
-            this.variationFunc = from.variationFunc;
-        }
-
-        private boolean isBooleanFlag() {
-            return variations.size() == 2 &&
-                    variations.get(TRUE_VARIATION_FOR_BOOLEAN).equals(LDValue.of(true)) &&
-                    variations.get(FALSE_VARIATION_FOR_BOOLEAN).equals(LDValue.of(false));
+        private FlagBuilder(TestFlags.Rules rules) {
+            this.rules = rules;
         }
 
         /**
@@ -222,8 +172,8 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @return the builder
          */
         public FlagBuilder booleanFlag() {
-            return isBooleanFlag() ? this :
-                    variations(LDValue.of(true), LDValue.of(false));
+            rules.booleanFlag();
+            return this;
         }
 
         /**
@@ -236,7 +186,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @return the builder
          */
         public FlagBuilder variation(boolean variation) {
-            return booleanFlag().variation(variationForBoolean(variation));
+            return booleanFlag().variation(TestFlags.variationForBoolean(variation));
         }
 
         /**
@@ -249,7 +199,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @return the builder
          */
         public FlagBuilder variation(int variationIndex) {
-            this.defaultVariation = variationIndex;
+            rules.setDefaultVariation(variationIndex);
             return this;
         }
 
@@ -265,8 +215,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @return the builder
          */
         public FlagBuilder variation(LDValue value) {
-            defaultVariation = findOrAddVariationValue(value);
-            variationFunc = null;
+            rules.setDefaultValue(value);
             return this;
         }
 
@@ -320,7 +269,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @see #variationForKey(ContextKind, String, LDValue)
          */
         public FlagBuilder variationForUser(String userKey, LDValue value) {
-            return variationForUser(userKey, findOrAddVariationValue(value));
+            return variationForUser(userKey, rules.indexOrAdd(value));
         }
 
         /**
@@ -339,7 +288,8 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @see #variationForUser(String, boolean) 
          */
         public FlagBuilder variationForKey(ContextKind contextKind, String contextKey, boolean variation) {
-            return booleanFlag().variationForKey(contextKind, contextKey, variationForBoolean(variation));
+            return booleanFlag().variationForKey(contextKind, contextKey,
+                    TestFlags.variationForBoolean(variation));
         }
 
         /**
@@ -355,13 +305,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @see #variationForUser(String, int)
          */
         public FlagBuilder variationForKey(ContextKind contextKind, String contextKey, int variationIndex) {
-            contextKind = contextKind == null ? ContextKind.DEFAULT : contextKind;
-            Map<String, Integer> targets = variationByContextKey.get(contextKind);
-            if (targets == null) {
-                targets = new HashMap<>();
-                variationByContextKey.put(contextKind, targets);
-            }
-            targets.put(contextKey, variationIndex);
+            rules.target(contextKind, contextKey, variationIndex);
             return this;
         }
 
@@ -383,7 +327,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @see #variationForUser(String, LDValue)
          */
         public FlagBuilder variationForKey(ContextKind contextKind, String contextKey, LDValue value) {
-            return variationForKey(contextKind, contextKey, findOrAddVariationValue(value));
+            return variationForKey(contextKind, contextKey, rules.indexOrAdd(value));
         }
 
         /**
@@ -405,13 +349,16 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          */
         public FlagBuilder variationFunc(final VariationFunc<Boolean> variationFunc)
         {
-            return booleanFlag().variationIndexFunc(new VariationFunc<Integer>() {
-                @Override
-                public Integer apply(LDContext context) {
-                    Boolean v = variationFunc.apply(context);
-                    return v == null ? null : variationForBoolean(v.booleanValue());
-                }
+            booleanFlag();
+            if (variationFunc == null) {
+                rules.setIndexFunction(null);
+                return this;
+            }
+            rules.setIndexFunction(context -> {
+                Boolean v = variationFunc.apply(context);
+                return v == null ? null : TestFlags.variationForBoolean(v);
             });
+            return this;
         }
 
         /**
@@ -430,13 +377,8 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          */
         public FlagBuilder variationValueFunc(VariationFunc<LDValue> variationFunc)
         {
-            return variationIndexFunc(new VariationFunc<Integer>() {
-                @Override
-                public Integer apply(LDContext context) {
-                    LDValue v = variationFunc.apply(context);
-                    return variations.contains(v) ? variations.indexOf(v) : null;
-                }
-            });
+            rules.setValueFunction(variationFunc == null ? null : variationFunc::apply);
+            return this;
         }
 
         /**
@@ -455,7 +397,7 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          */
         public FlagBuilder variationIndexFunc(VariationFunc<Integer> variationFunc)
         {
-            this.variationFunc = variationFunc;
+            rules.setIndexFunction(variationFunc == null ? null : variationFunc::apply);
             return this;
         }
 
@@ -470,51 +412,10 @@ public final class TestData implements ComponentConfigurer<DataSource> {
          * @return the builder
          */
         public FlagBuilder variations(LDValue... values) {
-            variations.clear();
-            for (LDValue v: values) {
-                variations.add(v);
-            }
+            rules.setVariations(values);
             return this;
         }
 
-        private int findOrAddVariationValue(LDValue value) {
-            if (!variations.contains(value)) {
-                variations.add(value);
-            }
-            return variations.indexOf(value);
-        }
-
-        private Integer findVariationInTargets(LDContext context) {
-            if (context.isMultiple()) {
-                for (int i = 0; i < context.getIndividualContextCount(); i++) {
-                    Integer result = findVariationInTargets(context.getIndividualContext(i));
-                    if (result != null) {
-                        return result;
-                    }
-                }
-                return null;
-            }
-            Map<String, Integer> targets = variationByContextKey.get(context.getKind());
-            return targets == null ? null : targets.get(context.getKey());
-        }
-
-        Flag createFlag(int version, LDContext context) {
-            Integer targetedVariation = findVariationInTargets(context);
-            if (targetedVariation == null && variationFunc != null) {
-                targetedVariation = variationFunc.apply(context);
-            }
-            int variation = targetedVariation == null ? defaultVariation : targetedVariation.intValue();
-            LDValue value = variation < 0 || variation >= variations.size() ? LDValue.ofNull() :
-                    variations.get(variation);
-            EvaluationReason reason = targetedVariation == null ? EvaluationReason.fallthrough() :
-                    EvaluationReason.targetMatch();
-            return new Flag(key, value, version, null, variation,
-                    false, false, null, reason, null);
-        }
-
-        private static int variationForBoolean(boolean value) {
-            return value ? TRUE_VARIATION_FOR_BOOLEAN : FALSE_VARIATION_FOR_BOOLEAN;
-        }
     }
 
     private final class DataSourceImpl implements DataSource {
@@ -538,9 +439,11 @@ public final class TestData implements ComponentConfigurer<DataSource> {
             closedInstance(this);
         }
 
-        void doUpdate(FlagBuilder flagBuilder, int version) {
-            Flag flag = flagBuilder.createFlag(version , context);
-            updates.upsert(context, flag);
+        void doUpdate(String key) {
+            TestFlags.Result result = flags.evaluate(key, context);
+            if (result != null) {
+                updates.upsert(context, toFlag(key, result));
+            }
         }
     }
 }

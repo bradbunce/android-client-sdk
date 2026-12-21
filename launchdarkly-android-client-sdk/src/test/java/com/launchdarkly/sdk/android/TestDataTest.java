@@ -93,7 +93,8 @@ public class TestDataTest {
         verifyFlag(f -> f.variation(false).variationForKey(ContextKind.DEFAULT, initialContext.getKey(), true), expectTrue);
         verifyFlag(f -> f.variation(true).variationForKey(null, initialContext.getKey(), false), expectFalse);
         verifyFlag(f -> f.variation(true).variationForKey(ContextKind.DEFAULT, initialContext.getKey(), false), expectFalse);
-        verifyFlag(f -> f.variation(true).variationForKey(ContextKind.of("other"), initialContext.getKey(), true), expectFalse);
+        // a target for another context kind doesn't apply
+        verifyFlag(f -> f.variation(true).variationForKey(ContextKind.of("other"), initialContext.getKey(), false), expectTrue);
 
         verifyFlag(f -> f.variation(false).variationFunc(c -> c.getKey().equals(initialContext.getKey())), expectTrue);
         verifyFlag(f -> f.variation(true).variationFunc(c -> !c.getKey().equals(initialContext.getKey())), expectFalse);
@@ -152,10 +153,14 @@ public class TestDataTest {
     }
 
     private void createAndStart() {
+        start(td, updates);
+    }
+
+    private static void start(TestData testData, MockComponents.MockDataSourceUpdateSink sink) {
         ClientContext clientContext = new ClientContext("", null, LDLogger.none(),
-                new LDConfig.Builder(AutoEnvAttributes.Disabled).build(), updates, "", false,
+                new LDConfig.Builder(AutoEnvAttributes.Disabled).build(), sink, "", false,
                 initialContext, null, false, null, null, false);
-        DataSource ds = td.build(clientContext);
+        DataSource ds = testData.build(clientContext);
         AwaitableCallback<Boolean> callback = new AwaitableCallback<>();
         ds.start(callback);
         try {
@@ -174,6 +179,11 @@ public class TestDataTest {
 
     private void verifyFlag(Function<TestData.FlagBuilder, TestData.FlagBuilder> builderActions,
                             Consumer<DataModel.Flag> flagAssertions) {
-
+        // A fresh TestData each time, since flag() starts from the flag's last configuration.
+        TestData testData = TestData.dataSource();
+        testData.update(builderActions.apply(testData.flag("flagkey")));
+        MockComponents.MockDataSourceUpdateSink sink = new MockComponents.MockDataSourceUpdateSink();
+        start(testData, sink);
+        flagAssertions.accept(sink.expectInit().get("flagkey"));
     }
 }
