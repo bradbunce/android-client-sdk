@@ -161,6 +161,14 @@ final class ContextDataManager {
     }
 
     /**
+     * @return true if the flags are a full data set for the current context, from LaunchDarkly, the
+     *         cache or bootstrap data, rather than none or the previous context's
+     */
+    public boolean hasData() {
+        return store.hasData();
+    }
+
+    /**
      * Returns all current non-deleted flags. This always uses the in-memory cache, not persistent
      * storage.
      *

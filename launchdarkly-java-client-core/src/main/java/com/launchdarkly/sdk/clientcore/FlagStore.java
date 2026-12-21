@@ -111,6 +111,9 @@ public final class FlagStore<F> {
 
     private volatile LDContext currentContext;
     private volatile Map<String, F> flags = Collections.emptyMap();
+    // Whether the flags are a full data set for the current context, rather than none or the previous
+    // context's: what tells an evaluation of an unknown flag CLIENT_NOT_READY from FLAG_NOT_FOUND.
+    private volatile boolean hasData;
     private volatile ContextIndex index;
     private volatile View currentView;
     /** From the last change set that carried one; in memory only, not stored. */
@@ -171,6 +174,7 @@ public final class FlagStore<F> {
             currentView.invalidate();
             currentContext = context;
             currentSelector = Selector.EMPTY;
+            hasData = false;
             newView = new View();
             currentView = newView;
         }
@@ -184,6 +188,15 @@ public final class FlagStore<F> {
             }
         }
         return newView;
+    }
+
+    /**
+     * @return true if the flags are a full data set for the current context, from LaunchDarkly, the cache or
+     *         bootstrap data; false before any arrives, and again after a context switch until one does, even
+     *         though the previous context's flags are still served meanwhile
+     */
+    public boolean hasData() {
+        return hasData;
     }
 
     /** @return the current context, or null before the first {@link #switchContext} */
@@ -331,6 +344,7 @@ public final class FlagStore<F> {
             currentSelector = Selector.EMPTY;
             oldData = flags;
             flags = newData;
+            hasData = true;
         }
         updateListener.onUpdate(new Update<>(true, oldData, newData, changedKeys(oldData, newData)));
     }
@@ -346,6 +360,7 @@ public final class FlagStore<F> {
             currentSelector = selector;
             oldData = flags;
             flags = newData;
+            hasData = true;
             if (shouldPersist) {
                 String contextId = ClientStorage.contextId(context);
                 List<String> removedContextIds = new ArrayList<>();

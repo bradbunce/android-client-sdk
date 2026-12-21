@@ -93,6 +93,20 @@ public class HookRunner {
      *             result the evaluation returns rather than about a later read of the store
      */
     public EvaluationDetail<LDValue> withEvaluation(String method, String key, LDContext context, LDValue defaultValue, DataModel.Flag flag, EvaluationMethod evalMethod) {
+        return withEvaluation(method, key, context, defaultValue, flag, exposureKeySupplier, evalMethod);
+    }
+
+    /**
+     * Runs the evaluation series around an evaluation, against the caller's own read of the flag, with
+     * the supplier that describes this evaluation's result to a hook that asks.
+     *
+     * @param exposureKeySupplier builds the key identifying the result, for an evaluation whose variation
+     *                            method requires a type the runner's own supplier does not know of
+     */
+    public EvaluationDetail<LDValue> withEvaluation(String method, String key, LDContext context, LDValue defaultValue,
+                                                    DataModel.Flag flag,
+                                                    EvaluationExposureKeySupplier exposureKeySupplier,
+                                                    EvaluationMethod evalMethod) {
         if (stages.snapshot().isEmpty()) {
             return evalMethod.evaluate();
         }

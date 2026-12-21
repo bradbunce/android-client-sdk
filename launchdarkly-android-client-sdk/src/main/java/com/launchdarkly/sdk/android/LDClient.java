@@ -6,18 +6,19 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
-import com.launchdarkly.logging.LDLogLevel;
 import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.logging.LogValues;
 import com.launchdarkly.sdk.EvaluationDetail;
 import com.launchdarkly.sdk.EvaluationReason;
 import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.LDValue;
+import com.launchdarkly.sdk.LDValueType;
 import com.launchdarkly.sdk.android.DataModel.Flag;
 import com.launchdarkly.sdk.android.env.EnvironmentReporterBuilder;
 import com.launchdarkly.sdk.android.env.IEnvironmentReporter;
 import com.launchdarkly.sdk.android.integrations.EnvironmentMetadata;
 import com.launchdarkly.sdk.android.integrations.EvaluationExposureKey;
+import com.launchdarkly.sdk.android.integrations.EvaluationExposureKeySupplier;
 import com.launchdarkly.sdk.android.integrations.EvaluationSeriesContext;
 import com.launchdarkly.sdk.android.integrations.Hook;
 import com.launchdarkly.sdk.android.integrations.IdentifySeriesResult;
@@ -28,18 +29,19 @@ import com.launchdarkly.sdk.android.subsystems.ApplicationInfo;
 import com.launchdarkly.sdk.android.subsystems.Callback;
 import com.launchdarkly.sdk.android.subsystems.EventProcessor;
 import com.launchdarkly.sdk.android.subsystems.PersistentDataStore;
+import com.launchdarkly.sdk.clientcore.FlagEvaluator;
 
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -87,12 +89,15 @@ public class LDClient implements LDClientInterface, Closeable {
     // If 15 seconds or more is passed as a timeout to init, we will log a warning.
     private static final int EXCESSIVE_INIT_WAIT_SECONDS = 15;
 
-    // Flags already reported unknown at info level. An application can poll a flag that does not exist
-    // on every redraw, and each of those would otherwise write to logcat. Bounded because the keys come
-    // from the application; past the bound an unknown flag is reported at debug only.
-    private static final int MAX_UNKNOWN_FLAGS_REPORTED = 100;
-    private final Set<String> unknownFlagsReported =
-            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    // Evaluates flags as the desktop SDK does: java-client-core's evaluator, over this SDK's flag model.
+    private final FlagEvaluator<Flag> evaluator;
+    private final FlagEvaluator.Flags<Flag> evaluatorFlags;
+
+    // One exposure-key supplier per type a variation method can require, made once, so that telling a
+    // deduping hook which type the evaluation wanted costs nothing per evaluation.
+    private final EvaluationExposureKeySupplier anyTypeExposureKey = (sc, f) -> exposureKey(sc, f, null);
+    private final Map<LDValueType, EvaluationExposureKeySupplier> typedExposureKeys =
+            new EnumMap<>(LDValueType.class);
 
     // Shared by both registration paths, so that a plugin failing during init and the same plugin
     // failing under registerPlugin are reported identically.
@@ -440,7 +445,84 @@ public class LDClient implements LDClientInterface, Closeable {
                 environmentStore
         );
 
-        hookRunner = new HookRunner(logger, config.hooks.getHooks(), this::exposureKey);
+        hookRunner = new HookRunner(logger, config.hooks.getHooks(), anyTypeExposureKey);
+        for (LDValueType type : new LDValueType[] { LDValueType.BOOLEAN, LDValueType.NUMBER, LDValueType.STRING }) {
+            typedExposureKeys.put(type, (sc, f) -> exposureKey(sc, f, type));
+        }
+        evaluator = new FlagEvaluator<>(FLAG_DATA, evaluationEvents(eventProcessor), logger);
+        evaluatorFlags = new FlagEvaluator.Flags<Flag>() {
+            @Override
+            public Flag get(String key) {
+                return contextDataManager.getNonDeletedFlag(key);
+            }
+
+            @Override
+            public boolean hasData() {
+                return contextDataManager.hasData();
+            }
+        };
+    }
+
+    private static final FlagEvaluator.FlagData<Flag> FLAG_DATA = new FlagEvaluator.FlagData<Flag>() {
+        @Override
+        public LDValue getValue(Flag flag) {
+            return flag.getValue();
+        }
+
+        @Override
+        public Integer getVariation(Flag flag) {
+            return flag.getVariation();
+        }
+
+        @Override
+        public EvaluationReason getReason(Flag flag) {
+            return flag.getReason();
+        }
+
+        @Override
+        public Iterable<String> getPrerequisites(Flag flag) {
+            String[] prerequisites = flag.getPrerequisites();
+            return prerequisites == null ? null : Arrays.asList(prerequisites);
+        }
+
+        @Override
+        public int getEventVersion(Flag flag) {
+            return flag.getVersionForEvents();
+        }
+
+        @Override
+        public boolean isTrackEvents(Flag flag) {
+            return flag.isTrackEvents();
+        }
+
+        @Override
+        public boolean isTrackReason(Flag flag) {
+            return flag.isTrackReason();
+        }
+
+        @Override
+        public Long getDebugEventsUntilDate(Flag flag) {
+            return flag.getDebugEventsUntilDate();
+        }
+
+        // This SDK's flag model has no sampling ratio or summary exclusion: every evaluation is sampled
+        // and summarized, as before.
+        @Override
+        public long getSamplingRatio(Flag flag) {
+            return 1;
+        }
+
+        @Override
+        public boolean isExcludeFromSummaries(Flag flag) {
+            return false;
+        }
+    };
+
+    private static FlagEvaluator.Events evaluationEvents(EventProcessor eventProcessor) {
+        return (context, flagKey, flagVersion, variation, value, reason, defaultValue, trackEvents,
+                debugEventsUntilDate, samplingRatio, excludeFromSummaries) ->
+                eventProcessor.recordEvaluationEvent(context, flagKey, flagVersion, variation, value, reason,
+                        defaultValue, trackEvents, debugEventsUntilDate);
     }
 
     @Override
@@ -554,69 +636,69 @@ public class LDClient implements LDClientInterface, Closeable {
 
     @Override
     public boolean boolVariation(@NonNull String key, boolean defaultValue) {
-        return evaluateWithHooks("LDClient.boolVariation", key, LDValue.of(defaultValue), true, false)
+        return evaluateWithHooks("LDClient.boolVariation", key, LDValue.of(defaultValue), LDValueType.BOOLEAN, false)
                 .getValue().booleanValue();
     }
 
     @Override
     public EvaluationDetail<Boolean> boolVariationDetail(@NonNull String key, boolean defaultValue) {
         return convertDetailType(
-            evaluateWithHooks("LDClient.boolVariationDetail", key, LDValue.of(defaultValue), true, true),
+            evaluateWithHooks("LDClient.boolVariationDetail", key, LDValue.of(defaultValue), LDValueType.BOOLEAN, true),
             LDValue.Convert.Boolean
         );
     }
 
     @Override
     public int intVariation(@NonNull String key, int defaultValue) {
-        return evaluateWithHooks("LDClient.intVariation", key, LDValue.of(defaultValue), true, false)
+        return evaluateWithHooks("LDClient.intVariation", key, LDValue.of(defaultValue), LDValueType.NUMBER, false)
                 .getValue().intValue();
     }
 
     @Override
     public EvaluationDetail<Integer> intVariationDetail(@NonNull String key, int defaultValue) {
         return convertDetailType(
-            evaluateWithHooks("LDClient.intVariationDetail", key, LDValue.of(defaultValue), true, true),
+            evaluateWithHooks("LDClient.intVariationDetail", key, LDValue.of(defaultValue), LDValueType.NUMBER, true),
             LDValue.Convert.Integer
         );
     }
 
     @Override
     public double doubleVariation(@NonNull String key, double defaultValue) {
-        return evaluateWithHooks("LDClient.doubleVariation", key, LDValue.of(defaultValue), true, false)
+        return evaluateWithHooks("LDClient.doubleVariation", key, LDValue.of(defaultValue), LDValueType.NUMBER, false)
                 .getValue().doubleValue();
     }
 
     @Override
     public EvaluationDetail<Double> doubleVariationDetail(@NonNull String key, double defaultValue) {
         return convertDetailType(
-            evaluateWithHooks("LDClient.doubleVariationDetail", key, LDValue.of(defaultValue), true, true),
+            evaluateWithHooks("LDClient.doubleVariationDetail", key, LDValue.of(defaultValue), LDValueType.NUMBER, true),
             LDValue.Convert.Double
         );
     }
 
     @Override
     public String stringVariation(@NonNull String key, String defaultValue) {
-        return evaluateWithHooks("LDClient.stringVariation", key, LDValue.of(defaultValue), true, false)
+        return evaluateWithHooks("LDClient.stringVariation", key, LDValue.of(defaultValue), LDValueType.STRING, false)
                 .getValue().stringValue();
     }
 
     @Override
     public EvaluationDetail<String> stringVariationDetail(@NonNull String key, String defaultValue) {
         return convertDetailType(
-            evaluateWithHooks("LDClient.stringVariationDetail", key, LDValue.of(defaultValue), true, true),
+            evaluateWithHooks("LDClient.stringVariationDetail", key, LDValue.of(defaultValue), LDValueType.STRING, true),
             LDValue.Convert.String
         );
     }
 
     @Override
     public LDValue jsonValueVariation(@NonNull String key, LDValue defaultValue) {
-        return evaluateWithHooks("LDClient.jsonValueVariation", key, LDValue.normalize(defaultValue), false, false)
+        return evaluateWithHooks("LDClient.jsonValueVariation", key, LDValue.normalize(defaultValue), null, false)
                 .getValue();
     }
 
     @Override
     public EvaluationDetail<LDValue> jsonValueVariationDetail(@NonNull String key, LDValue defaultValue) {
-        return evaluateWithHooks("LDClient.jsonValueVariationDetail", key, LDValue.normalize(defaultValue), false, true);
+        return evaluateWithHooks("LDClient.jsonValueVariationDetail", key, LDValue.normalize(defaultValue), null, true);
     }
 
     /**
@@ -630,7 +712,7 @@ public class LDClient implements LDClientInterface, Closeable {
      * flag to the new context in events.
      */
     private EvaluationDetail<LDValue> evaluateWithHooks(String method, String key, LDValue defaultValue,
-                                                        boolean checkType, boolean needsReason) {
+                                                        @Nullable LDValueType requiredType, boolean needsReason) {
         LDContext context = clientContextImpl.getEvaluationContext();
         Flag flag = contextDataManager.getNonDeletedFlag(key); // returns null for nonexistent *or* deleted flag
         return hookRunner.withEvaluation(
@@ -639,91 +721,13 @@ public class LDClient implements LDClientInterface, Closeable {
             context,
             defaultValue,
             flag,
-            () -> variationDetailInternal(key, defaultValue, checkType, needsReason, null, flag, context)
+            requiredType == null ? anyTypeExposureKey : typedExposureKeys.get(requiredType),
+            () -> evaluator.evaluate(evaluatorFlags, context, key, flag, defaultValue, requiredType, needsReason)
         );
     }
 
     private <T> EvaluationDetail<T> convertDetailType(EvaluationDetail<LDValue> detail, LDValue.Converter<T> converter) {
         return EvaluationDetail.fromValue(converter.toType(detail.getValue()), detail.getVariationIndex(), detail.getReason());
-    }
-
-    private EvaluationDetail<LDValue> variationDetailInternal(@NonNull String key, @NonNull LDValue defaultValue, boolean checkType, boolean needsReason, Set<String> visited, @Nullable Flag flag, @NonNull LDContext context) {
-        EvaluationDetail<LDValue> result;
-
-        if (flag == null) {
-            // A Java caller can pass a null key despite @NonNull, and the set, backed by a
-            // ConcurrentHashMap, throws on one.
-            if (key != null && unknownFlagsReported.size() < MAX_UNKNOWN_FLAGS_REPORTED
-                    && unknownFlagsReported.add(key)) {
-                logger.info("Unknown feature flag \"{}\"; returning default value", key);
-            } else {
-                logger.debug("Unknown feature flag \"{}\"; returning default value", key);
-            }
-            eventProcessor.recordEvaluationEvent(context, key,
-                    EventProcessor.NO_VERSION, EvaluationDetail.NO_VARIATION, defaultValue,
-                    null, defaultValue, false, null);
-            result = EvaluationDetail.fromValue(defaultValue, EvaluationDetail.NO_VARIATION, EvaluationReason.error(EvaluationReason.ErrorKind.FLAG_NOT_FOUND));
-        } else {
-            if (flag.getPrerequisites() != null) {
-                // Recurse on prerequisites to emulate prereq evaluations occurring with desirable side effects such as events for prereqs.
-                // Cycle detection uses ancestor-set (current-path) semantics: `visited` contains the flag keys on the path
-                // from the top-level evaluation to (but not including) the current flag. Allocate lazily so that variation
-                // calls on prereq-less flags (the common case) do not pay for a HashSet they never use; once created it is
-                // shared for the rest of the walk via add-on-descend / remove-on-ascend, guarded by try/finally so an
-                // exception below cannot leave a stale ancestor entry visible to a sibling branch.
-                if (visited == null) {
-                    visited = new HashSet<>();
-                }
-                visited.add(key);
-                try {
-                    for (String prereqKey : flag.getPrerequisites()) {
-                        if (visited.contains(prereqKey)) {
-                            // Cyclic edge: skip descent and continue with remaining prerequisites. The requested flag's
-                            // value and reason (below) are unchanged.
-                            continue;
-                        }
-                        // The prerequisite is evaluated as part of the same call, so it is attributed to the same context.
-                        variationDetailInternal(prereqKey, LDValue.ofNull(), false, false, visited,
-                                contextDataManager.getNonDeletedFlag(prereqKey), context);
-                    }
-                } finally {
-                    visited.remove(key);
-                }
-            }
-
-            LDValue value = flag.getValue();
-            int variation = flag.getVariation() == null ? EvaluationDetail.NO_VARIATION : flag.getVariation();
-            if (value.isNull()) {
-                logger.warn("Feature flag \"{}\" retrieved with no value; returning default value", key);
-                value = defaultValue;
-                result = EvaluationDetail.fromValue(defaultValue, variation, flag.getReason());
-            } else if (checkType && !defaultValue.isNull() && value.getType() != defaultValue.getType()) {
-                logger.warn("Feature flag \"{}\" with type {} retrieved as {}; returning default value", key, value.getType(), defaultValue.getType());
-                value = defaultValue;
-                result = EvaluationDetail.fromValue(defaultValue, EvaluationDetail.NO_VARIATION, EvaluationReason.error(EvaluationReason.ErrorKind.WRONG_TYPE));
-            } else {
-                result = EvaluationDetail.fromValue(value, variation, flag.getReason());
-            }
-            eventProcessor.recordEvaluationEvent(
-                    context,
-                    key,
-                    flag.getVersionForEvents(),
-                    // The event records the variation of the result. A wrong-type result has no variation.
-                    result.getVariationIndex(),
-                    value,
-                    flag.isTrackReason() | needsReason ? result.getReason() : null,
-                    defaultValue,
-                    flag.isTrackEvents(),
-                    flag.getDebugEventsUntilDate()
-            );
-        }
-
-        // Checked first: three arguments go through the varargs overload, which builds its array whether
-        // or not debug logging is on.
-        if (logger.isEnabled(LDLogLevel.DEBUG)) {
-            logger.debug("returning variation: {} flagKey: {} context key: {}", result, key, context.getKey());
-        }
-        return result;
     }
 
     /**
@@ -737,21 +741,14 @@ public class LDClient implements LDClientInterface, Closeable {
      * evaluation's own read of the flag, so it identifies the result that evaluation goes on to
      * return.
      */
-    private EvaluationExposureKey exposureKey(EvaluationSeriesContext seriesContext, @Nullable Flag flag) {
-        String flagKey = seriesContext.flagKey;
-        int variation = flag == null || flag.getVariation() == null
-                ? EvaluationDetail.NO_VARIATION : flag.getVariation();
-        int flagVersion = flag == null ? EventProcessor.NO_VERSION : flag.getVersionForEvents();
-        // The value the evaluation returns, which is the default value when there is no value to
-        // return: a flag the SDK has no data for, and a flag whose data carries no value, both fall
-        // back to it, as they do on the event the evaluation records. A value the calling method
-        // rejects as the wrong type also falls back to the default, but is not recognized here,
-        // because the type that method wanted is not part of the series context.
-        LDValue flagValue = flag == null ? LDValue.ofNull() : flag.getValue();
-        LDValue value = flagValue.isNull() ? seriesContext.defaultValue : flagValue;
-
-        return new EvaluationExposureKey(mobileKeyHash, flagKey, value,
-                variation, flagVersion, seriesContext.context.getFullyQualifiedKey());
+    private EvaluationExposureKey exposureKey(EvaluationSeriesContext seriesContext, @Nullable Flag flag,
+                                              @Nullable LDValueType requiredType) {
+        // The value, variation and version the evaluation returns and reports: the default value, with no
+        // variation, for a flag the SDK has no data for, a flag whose data carries no value, and a value of
+        // a type other than the one the variation method requires.
+        FlagEvaluator.Exposure exposure = evaluator.exposure(flag, seriesContext.defaultValue, requiredType);
+        return new EvaluationExposureKey(mobileKeyHash, seriesContext.flagKey, exposure.value,
+                exposure.variation, exposure.flagVersion, seriesContext.context.getFullyQualifiedKey());
     }
 
     /**

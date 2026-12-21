@@ -1,11 +1,14 @@
 package com.launchdarkly.sdk.android;
 
+import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.android.DataModel.Flag;
 import com.launchdarkly.sdk.android.LDUtil;
 
 import static com.launchdarkly.sdk.android.AssertHelpers.assertDataSetsEqual;
 import static com.launchdarkly.sdk.android.AssertHelpers.assertFlagsEqual;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -44,6 +47,23 @@ public class ContextDataManagerFlagDataTest extends ContextDataManagerTestBase {
     public void initFromStoredDataNotFound() {
         ContextDataManager manager = createDataManager();
         manager.switchToContext(CONTEXT, false, LDUtil.noOpCallback());
+    }
+
+    @Test
+    public void hasDataOnceFullDataArrivesForTheCurrentContextAndNotAfterASwitch() {
+        EnvironmentData data = new DataSetBuilder().add(new FlagBuilder("flag1").build()).build();
+        ContextDataManager manager = createDataManager();
+        manager.switchToContext(CONTEXT, false, LDUtil.noOpCallback());
+        assertFalse("nothing stored or received yet", manager.hasData());
+
+        manager.initData(CONTEXT, data);
+        assertTrue(manager.hasData());
+
+        manager.switchToContext(LDContext.create("other"), false, LDUtil.noOpCallback());
+        assertFalse("the previous context's flags are not this context's data", manager.hasData());
+
+        manager.switchToContext(CONTEXT, false, LDUtil.noOpCallback());
+        assertTrue("the stored flags were loaded", manager.hasData());
     }
 
     @Test
