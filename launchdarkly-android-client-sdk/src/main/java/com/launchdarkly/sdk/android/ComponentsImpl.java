@@ -1,5 +1,6 @@
 package com.launchdarkly.sdk.android;
 
+import com.launchdarkly.sdk.clientcore.RequestHeaders;
 import com.launchdarkly.sdk.clientcore.AnalyticsEventSender;
 import com.launchdarkly.sdk.clientcore.DeliveryRetryState;
 import com.launchdarkly.sdk.clientcore.EventStore;
@@ -215,21 +216,10 @@ abstract class ComponentsImpl {
         @Override
         public HttpConfiguration build(ClientContext clientContext) {
             LDLogger logger = clientContext.getBaseLogger();
-            // Build the default headers
-            Map<String, String> headers = new HashMap<>();
-            headers.put("Authorization", clientContext.getMobileKey());
-            headers.put("User-Agent", LDUtil.USER_AGENT_HEADER_VALUE);
-            String tagHeader = LDUtil.applicationTagHeader(
-                    clientContext.getEnvironmentReporter().getApplicationInfo(),
-                    clientContext.getBaseLogger()
-            );
-            if (!tagHeader.isEmpty()) {
-                headers.put("X-LaunchDarkly-Tags", tagHeader);
-            }
-            if (wrapperName != null) {
-                String wrapperId = wrapperVersion == null ? wrapperName : (wrapperName + "/" + wrapperVersion);
-                headers.put("X-LaunchDarkly-Wrapper", wrapperId);
-            }
+            Map<String, String> headers = RequestHeaders.sdkHeaders(null, clientContext.getMobileKey(),
+                    LDUtil.USER_AGENT_HEADER_VALUE, wrapperName, wrapperVersion,
+                    LDUtil.applicationTagHeader(clientContext.getEnvironmentReporter().getApplicationInfo(),
+                            logger));
 
             return new HttpConfiguration(
                     connectTimeoutMillis,

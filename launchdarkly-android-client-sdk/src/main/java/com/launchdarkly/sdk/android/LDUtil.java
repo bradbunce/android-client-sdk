@@ -11,6 +11,7 @@ import com.launchdarkly.logging.LDLogger;
 import com.launchdarkly.logging.LogValues;
 import com.launchdarkly.sdk.clientcore.Digests;
 import com.launchdarkly.sdk.clientcore.HttpStatusCodes;
+import com.launchdarkly.sdk.clientcore.RequestHeaders;
 import com.launchdarkly.sdk.LDContext;
 import com.launchdarkly.sdk.android.subsystems.ApplicationInfo;
 import com.launchdarkly.sdk.android.subsystems.Callback;
@@ -21,12 +22,10 @@ import com.launchdarkly.sdk.internal.http.HttpProperties;
 import com.launchdarkly.sdk.json.JsonSerialization;
 
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import okhttp3.Headers;
 
@@ -70,28 +69,13 @@ public class LDUtil {
         };
     }
 
-    // Key, kind, tag, and several other system values must not be empty, contain only letters,
-    // numbers, `.`, `_`, or `-`.
-    private static final Pattern VALID_CHARS_REGEX = Pattern.compile("^[-a-zA-Z0-9._]+$");
-
     /**
      * @param s the string to validate
      * @return null if valid, otherwise string describing issue
      */
     @Nullable
     public static String validateStringValue(@NonNull String s) {
-        if (s.isEmpty()) {
-            return "Empty string.";
-        }
-
-        if (s.length() > 64) {
-            return "Longer than 64 characters.";
-        }
-
-        if (!VALID_CHARS_REGEX.matcher(s).matches()) {
-            return "Contains invalid characters.";
-        }
-        return null;
+        return RequestHeaders.invalidTagReason(s);
     }
 
     /**
@@ -113,28 +97,9 @@ public class LDUtil {
      * @return a space-separated string of tags, e.g. "application-id/authentication-service application-version/1.0.0"
      */
     static String applicationTagHeader(ApplicationInfo applicationInfo, LDLogger logger) {
-        String[][] tags = {
-                {"applicationId", "application-id", applicationInfo.getApplicationId()},
-                {"applicationName", "application-name", applicationInfo.getApplicationName()},
-                {"applicationVersion", "application-version", applicationInfo.getApplicationVersion()},
-                {"applicationVersionName", "application-version-name", applicationInfo.getApplicationVersionName()}
-        };
-        List<String> parts = new ArrayList<>();
-        for (String[] row : tags) {
-            String javaKey = row[0];
-            String tagKey = row[1];
-            String tagVal = row[2];
-            if (tagVal == null) {
-                continue;
-            }
-            String error = validateStringValue(tagVal);
-            if (error != null) {
-                logger.warn("Value of ApplicationInfo.{} was invalid. {}", javaKey, error);
-                continue;
-            }
-            parts.add(tagKey + "/" + tagVal);
-        }
-        return String.join(" ", parts);
+        return RequestHeaders.applicationTags(applicationInfo.getApplicationId(),
+                applicationInfo.getApplicationName(), applicationInfo.getApplicationVersion(),
+                applicationInfo.getApplicationVersionName(), logger);
     }
 
     static Headers makeRequestHeaders(
@@ -150,8 +115,9 @@ public class LDUtil {
             baseHeaders.putAll(additionalHeaders);
         }
 
-        if (httpConfig.getHeaderTransform() != null) {
-            httpConfig.getHeaderTransform().updateHeaders(baseHeaders);
+        HeadersTransformer transform = transformFor(httpConfig);
+        if (transform != null) {
+            transform.updateHeaders(baseHeaders);
         }
 
         return Headers.of(baseHeaders);
@@ -190,20 +156,25 @@ public class LDUtil {
         return makeHttpProperties(clientContext.getHttp());
     }
 
+    // The application's transform can change any header but User-Agent (USERAGENT 1.4.1.1).
+    private static HeadersTransformer transformFor(HttpConfiguration httpConfig) {
+        final LDHeaderUpdater updater = httpConfig.getHeaderTransform();
+        if (updater == null) {
+            return null;
+        }
+        Map<String, String> sdkHeaders = new HashMap<>();
+        for (Map.Entry<String, String> kv: httpConfig.getDefaultHeaders()) {
+            sdkHeaders.put(kv.getKey(), kv.getValue());
+        }
+        return RequestHeaders.keepingUserAgent(updater::updateHeaders, sdkHeaders);
+    }
+
     static HttpProperties makeHttpProperties(HttpConfiguration httpConfig) {
         HashMap<String, String> baseHeaders = new HashMap<>();
         for (Map.Entry<String, String> kv: httpConfig.getDefaultHeaders()) {
             baseHeaders.put(kv.getKey(), kv.getValue());
         }
-        HeadersTransformer headersTransformer = null;
-        if (httpConfig.getHeaderTransform() != null) {
-            headersTransformer = new HeadersTransformer() {
-                @Override
-                public void updateHeaders(Map<String, String> headers) {
-                    httpConfig.getHeaderTransform().updateHeaders(headers);
-                }
-            };
-        }
+        HeadersTransformer headersTransformer = transformFor(httpConfig);
 
         return new HttpProperties(
                 httpConfig.getConnectTimeoutMillis(),

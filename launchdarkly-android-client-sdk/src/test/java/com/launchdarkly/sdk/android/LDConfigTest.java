@@ -113,7 +113,9 @@ public class LDConfigTest {
                 LDUtil.makeHttpProperties(clientContext).toHeadersBuilder().build()
         );
 
-        assertEquals(3, headers.size());
+        // The transform can change any header but User-Agent, which the SDK must send (USERAGENT 1.4.1.1).
+        assertEquals(4, headers.size());
+        assertEquals(LDUtil.USER_AGENT_HEADER_VALUE, headers.get("user-agent"));
         assertEquals("test-key, more", headers.get("authorization"));
         assertEquals("value", headers.get("new"));
     }
