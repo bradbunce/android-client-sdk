@@ -1,6 +1,7 @@
 package com.launchdarkly.sdk.android;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.launchdarkly.sdk.android.subsystems.ClientContext;
 import com.launchdarkly.sdk.android.subsystems.ComponentConfigurer;
@@ -12,10 +13,12 @@ import com.launchdarkly.sdk.android.subsystems.DataSourceUpdateSinkV2;
 import com.launchdarkly.sdk.android.subsystems.Initializer;
 import com.launchdarkly.sdk.android.subsystems.InitializerFromCache;
 import com.launchdarkly.sdk.android.subsystems.Synchronizer;
+import com.launchdarkly.sdk.clientcore.PollTimes;
 
 import java.io.Closeable;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -38,8 +41,13 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
     private ConnectionMode activeMode;
     private boolean includeInitializers = true; // start with initializers
     private ScheduledExecutorService sharedExecutor;
-    /** The last poll for each context, kept across rebuilds so polling is rate limited (CONNMODE 3.1.1). */
-    private final com.launchdarkly.sdk.clientcore.PollTimes pollTimes = new com.launchdarkly.sdk.clientcore.PollTimes();
+    /**
+     * The last poll for each context, per environment, kept across rebuilds so polling is rate limited (CONNMODE
+     * 3.1.1). One builder can build data sources for several environments (secondary mobile keys), and one
+     * environment's polls must not delay another's. Keyed by the environment's storage namespace; "" when there is
+     * no storage. In memory only.
+     */
+    private final Map<String, PollTimes> pollTimesByEnvironment = new HashMap<>();
 
     // The useReport warning logs once per builder; build runs again on every
     // connection mode switch.
@@ -185,8 +193,19 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
                 impl.getPlatformState().getCacheDir(),
                 clientContext.getBaseLogger(),
                 impl.getPerEnvironmentDataIfAvailable(),
-                pollTimes
+                pollTimesFor(impl.getPerEnvironmentDataIfAvailable())
         );
+    }
+
+    synchronized PollTimes pollTimesFor(
+            @Nullable PersistentDataStoreWrapper.PerEnvironmentData environmentData) {
+        String key = environmentData == null ? "" : environmentData.getEnvironmentStorage().getNamespace();
+        PollTimes pollTimes = pollTimesByEnvironment.get(key);
+        if (pollTimes == null) {
+            pollTimes = new PollTimes();
+            pollTimesByEnvironment.put(key, pollTimes);
+        }
+        return pollTimes;
     }
 
     private static ResolvedModeDefinition resolve(

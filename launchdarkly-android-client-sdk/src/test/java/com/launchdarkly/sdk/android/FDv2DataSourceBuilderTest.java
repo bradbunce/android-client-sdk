@@ -375,4 +375,23 @@ public class FDv2DataSourceBuilderTest {
 
         assertEquals(0, useReportWarnCount());
     }
+
+    @Test
+    public void eachEnvironmentKeepsItsOwnPollTimes() {
+        FDv2DataSourceBuilder builder = new FDv2DataSourceBuilder();
+        PersistentDataStoreWrapper storage =
+                new PersistentDataStoreWrapper(new InMemoryPersistentDataStore(), com.launchdarkly.logging.LDLogger.none());
+        LDContext context = LDContext.create("context-key");
+
+        com.launchdarkly.sdk.clientcore.PollTimes first = builder.pollTimesFor(storage.perEnvironmentData("key-1"));
+        assertSame(first, builder.pollTimesFor(storage.perEnvironmentData("key-1")));
+        assertSame(builder.pollTimesFor(null), builder.pollTimesFor(null));
+
+        first.forContext(context).record(1_000_000);
+        assertEquals(Long.valueOf(1_000_000),
+                builder.pollTimesFor(storage.perEnvironmentData("key-1")).forContext(context).lastPollMillis());
+        assertNull(builder.pollTimesFor(storage.perEnvironmentData("key-2")).forContext(context).lastPollMillis());
+        assertNull(builder.pollTimesFor(null).forContext(context).lastPollMillis());
+        builder.close();
+    }
 }
