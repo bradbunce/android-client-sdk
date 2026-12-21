@@ -53,7 +53,7 @@ public class LDClientHooksTest {
             ldClient.boolVariation("test-flag", false);
 
             EvaluationSeriesContext evaluationSeriesContext = new EvaluationSeriesContext("LDClient.boolVariation", "test-flag", ldContext, LDValue.of(false));
-            EvaluationDetail<LDValue> evaluationDetail = EvaluationDetail.fromValue(LDValue.of(false), -1, EvaluationReason.error(EvaluationReason.ErrorKind.FLAG_NOT_FOUND));
+            EvaluationDetail<LDValue> evaluationDetail = EvaluationDetail.fromValue(LDValue.of(false), -1, EvaluationReason.error(EvaluationReason.ErrorKind.CLIENT_NOT_READY));
 
             assertEquals(1, testHook.beforeEvaluationCalls.size());
             assertEquals(evaluationSeriesContext, testHook.beforeEvaluationCalls.get(0).get("seriesContext"));
@@ -95,7 +95,7 @@ public class LDClientHooksTest {
             ldClient.boolVariation("test-flag", false);
 
             EvaluationSeriesContext evaluationSeriesContext = new EvaluationSeriesContext("LDClient.boolVariation", "test-flag", ldContext, LDValue.of(false));
-            EvaluationDetail<LDValue> evaluationDetail = EvaluationDetail.fromValue(LDValue.of(false), -1, EvaluationReason.error(EvaluationReason.ErrorKind.FLAG_NOT_FOUND));
+            EvaluationDetail<LDValue> evaluationDetail = EvaluationDetail.fromValue(LDValue.of(false), -1, EvaluationReason.error(EvaluationReason.ErrorKind.CLIENT_NOT_READY));
 
             assertEquals(1, addedHook.beforeEvaluationCalls.size());
             assertEquals(evaluationSeriesContext, addedHook.beforeEvaluationCalls.get(0).get("seriesContext"));
@@ -136,7 +136,7 @@ public class LDClientHooksTest {
             ldClient.boolVariation("test-flag", false);
 
             EvaluationSeriesContext evaluationSeriesContext = new EvaluationSeriesContext("LDClient.boolVariation", "test-flag", ldContext, LDValue.of(false));
-            EvaluationDetail<LDValue> evaluationDetail = EvaluationDetail.fromValue(LDValue.of(false), -1, EvaluationReason.error(EvaluationReason.ErrorKind.FLAG_NOT_FOUND));
+            EvaluationDetail<LDValue> evaluationDetail = EvaluationDetail.fromValue(LDValue.of(false), -1, EvaluationReason.error(EvaluationReason.ErrorKind.CLIENT_NOT_READY));
 
             assertEquals(1, testHook.beforeEvaluationCalls.size());
             assertEquals(evaluationSeriesContext, testHook.beforeEvaluationCalls.get(0).get("seriesContext"));
