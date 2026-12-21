@@ -196,7 +196,7 @@ public class LDClientPluginsTest {
                     (RegistrationCompleteResult) testPlugin.onPluginsReadyCalls.get(0).get("result");
             assertTrue(result instanceof RegistrationCompleteResult.Failure);
 
-            logging.assertErrorLogged("Exception thrown registering plugin");
+            logging.assertErrorLogged("threw an exception from register:");
         }
     }
 
@@ -212,7 +212,7 @@ public class LDClientPluginsTest {
             ldClient.boolVariation("test-flag", false);
             assertEquals(0, testHook.beforeEvaluationCalls.size());
 
-            logging.assertErrorLogged("Unable to get hooks");
+            logging.assertErrorLogged("threw an exception from getHooks:");
         }
     }
 
@@ -249,7 +249,7 @@ public class LDClientPluginsTest {
             ldClient.boolVariation("test-flag", false);
             assertEquals(1, goodHook.beforeEvaluationCalls.size());
 
-            logging.assertErrorLogged("Exception thrown registering plugin");
+            logging.assertErrorLogged("threw an exception from register:");
         }
     }
 
@@ -352,7 +352,7 @@ public class LDClientPluginsTest {
             ldClient.boolVariation("test-flag", false);
             assertEquals(0, testHook.beforeEvaluationCalls.size());
 
-            logging.assertErrorLogged("Unable to get hooks");
+            logging.assertErrorLogged("threw an exception from getHooks:");
         }
     }
 
@@ -376,7 +376,7 @@ public class LDClientPluginsTest {
             // onPluginsReady.
             assertEquals(0, testPlugin.onPluginsReadyCalls.size());
 
-            logging.assertErrorLogged("Exception thrown registering plugin");
+            logging.assertErrorLogged("threw an exception from register:");
         }
     }
 

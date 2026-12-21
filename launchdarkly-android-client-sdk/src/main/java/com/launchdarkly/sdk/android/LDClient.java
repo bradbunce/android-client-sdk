@@ -30,6 +30,7 @@ import com.launchdarkly.sdk.android.subsystems.Callback;
 import com.launchdarkly.sdk.android.subsystems.EventProcessor;
 import com.launchdarkly.sdk.android.subsystems.PersistentDataStore;
 import com.launchdarkly.sdk.clientcore.FlagEvaluator;
+import com.launchdarkly.sdk.clientcore.PluginRegistration;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -99,13 +100,6 @@ public class LDClient implements LDClientInterface, Closeable {
     private final Map<LDValueType, EvaluationExposureKeySupplier> typedExposureKeys =
             new EnumMap<>(LDValueType.class);
 
-    // Shared by both registration paths, so that a plugin failing during init and the same plugin
-    // failing under registerPlugin are reported identically.
-    private static final String PLUGIN_GET_HOOKS_ERROR =
-            "Exception thrown getting hooks for plugin {}. Unable to get hooks, plugin will not be registered.";
-    private static final String PLUGIN_REGISTER_ERROR = "Exception thrown registering plugin {}.";
-    private static final String PLUGIN_ON_PLUGINS_READY_ERROR =
-            "Exception thrown executing onPluginsReady for plugin {}.";
 
 
     /**
@@ -245,7 +239,7 @@ public class LDClient implements LDClientInterface, Closeable {
             EnvironmentMetadata metadata = instance.environmentMetadata;
 
             List<RegistrationCompleteResult.Failure.PluginFailure> pluginFailures =
-                    instance.registerPlugins(instance.plugins, metadata);
+                    instance.registerPlugins(instance.plugins);
 
             RegistrationCompleteResult pluginsRegistrationResult = pluginFailures.isEmpty()
                     ? RegistrationCompleteResult.success()
@@ -966,62 +960,45 @@ public class LDClient implements LDClientInterface, Closeable {
             throw new NullPointerException("plugin must not be null");
         }
 
-        registerPlugins(Collections.singletonList(plugin), environmentMetadata);
+        registerPlugins(Collections.singletonList(plugin));
     }
 
     /**
      * Activates the hooks contributed by {@code plugins}, then registers each of those plugins with
-     * this client.
-     * <p>
-     * The hooks go live before any of the plugins registers, so that a plugin's hooks observe its own
-     * {@link Plugin#register} call and those of the plugins registered alongside it. Shared by the
+     * this client, as java-client-core's {@link PluginRegistration} does for both SDKs. Shared by the
      * plugins configured on {@link LDConfig} and by {@link #registerPlugin}, so that a plugin behaves
      * the same however it was registered.
-     * <p>
-     * A plugin whose {@link Plugin#getHooks} throws contributes no hooks and is not registered.
-     * Exceptions from a plugin are logged rather than propagated, so that one failing plugin does
-     * not stop the others being registered.
      *
-     * @param plugins  the plugins to register
-     * @param metadata the environment to describe to the plugins
+     * @param plugins the plugins to register
      * @return the failures to report to {@link Plugin#onPluginsReady}, empty if all succeeded
      */
-    private List<RegistrationCompleteResult.Failure.PluginFailure> registerPlugins(
-            List<Plugin> plugins,
-            EnvironmentMetadata metadata
-    ) {
+    private List<RegistrationCompleteResult.Failure.PluginFailure> registerPlugins(List<Plugin> plugins) {
         List<RegistrationCompleteResult.Failure.PluginFailure> failures = new ArrayList<>();
-        List<Hook> hooksToActivate = new ArrayList<>();
-        List<Plugin> pluginsToRegister = new ArrayList<>();
-
-        for (Plugin plugin : plugins) {
-            List<Hook> pluginHooks;
-            try {
-                pluginHooks = plugin.getHooks(metadata);
-            } catch (Exception e) {
-                logger.error(PLUGIN_GET_HOOKS_ERROR, pluginName(plugin));
-                failures.add(new RegistrationCompleteResult.Failure.PluginFailure(pluginName(plugin), e.getMessage(), e));
-                continue;
-            }
-
-            hooksToActivate.addAll(pluginHooks);
-            pluginsToRegister.add(plugin);
+        for (PluginRegistration.Failure f : PluginRegistration.register(plugins, pluginCalls(),
+                hookRunner::addHooks, logger)) {
+            failures.add(new RegistrationCompleteResult.Failure.PluginFailure(
+                    f.getPluginName(), f.getMessage(), f.getCause()));
         }
-
-        // Added in one step, so that a series beginning on another thread cannot run a plugin's hooks
-        // half applied.
-        hookRunner.addHooks(hooksToActivate);
-
-        for (Plugin plugin : pluginsToRegister) {
-            try {
-                plugin.register(this, metadata);
-            } catch (Exception e) {
-                logger.error(PLUGIN_REGISTER_ERROR, pluginName(plugin));
-                failures.add(new RegistrationCompleteResult.Failure.PluginFailure(pluginName(plugin), e.getMessage(), e));
-            }
-        }
-
         return failures;
+    }
+
+    private PluginRegistration.Calls<Plugin, Hook> pluginCalls() {
+        return new PluginRegistration.Calls<Plugin, Hook>() {
+            @Override
+            public String nameOf(Plugin plugin) {
+                return plugin.getMetadata().getName();
+            }
+
+            @Override
+            public List<Hook> hooksOf(Plugin plugin) {
+                return plugin.getHooks(environmentMetadata);
+            }
+
+            @Override
+            public void register(Plugin plugin) {
+                plugin.register(LDClient.this, environmentMetadata);
+            }
+        };
     }
 
     /**
@@ -1037,24 +1014,7 @@ public class LDClient implements LDClientInterface, Closeable {
             RegistrationCompleteResult result,
             LDLogger logger
     ) {
-        for (Plugin plugin : instance.plugins) {
-            try {
-                plugin.onPluginsReady(result, metadata);
-            } catch (Exception e) {
-                logger.error(PLUGIN_ON_PLUGINS_READY_ERROR, pluginName(plugin));
-            }
-        }
-    }
-
-    /**
-     * Reads a plugin's name for a log message, tolerating a plugin whose metadata itself throws:
-     * otherwise reporting one failure would raise another out of the handler that reports it.
-     */
-    private static String pluginName(Plugin plugin) {
-        try {
-            return plugin.getMetadata().getName();
-        } catch (Exception e) {
-            return "unknown";
-        }
+        PluginRegistration.notifyReady(instance.plugins, instance.pluginCalls(),
+                plugin -> plugin.onPluginsReady(result, metadata), logger);
     }
 }
