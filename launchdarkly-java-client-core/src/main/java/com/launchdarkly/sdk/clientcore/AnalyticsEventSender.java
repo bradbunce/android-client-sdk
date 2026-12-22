@@ -84,7 +84,7 @@ public final class AnalyticsEventSender implements Closeable {
         final boolean success;
         /**
          * For a failure, whether it is unlikely to pass soon: a 4xx other than a refusal of the payload
-         * ({@link LDUtil#isEventPayloadRefused}), 408 and 429. This only decides how long the next post
+         * ({@link HttpStatusCodes#isEventPayloadRefused}), 408 and 429. This only decides how long the next post
          * waits.
          */
         final boolean unexpected;
