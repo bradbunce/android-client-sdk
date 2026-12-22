@@ -48,6 +48,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * a gap apart, leaving room for flag requests. Both go by time alone: nothing here hears what the flag data
  * source is doing. A delivery the application asks for is never held.
  * <p>
+ * Delivery follows Android's event durability design, not EVTPROC 1.7 and 1.8 as written. This is on
+ * purpose: client SDKs keep Android's behavior, and the spec should change to allow it. Where they differ:
+ * <ul>
+ *   <li>1.7.2: a recoverable failure is retried with backoff until the batch is delivered, dropped for
+ *     capacity or the process exits, not retried once and discarded ({@link DeliveryRetryState}).</li>
+ *   <li>1.7.3.1: a 413 is treated like a 400, 415 or 422, so the batch is dropped after a second refusal in
+ *     a row, not at the first ({@link #BAD_REQUESTS_BEFORE_DROPPING}).</li>
+ *   <li>1.8.2: the cooldown after an unexpected failure starts at about eight and a half minutes, not five
+ *     ({@link DeliveryRetryState#ATTEMPTS_AFTER_UNEXPECTED}).</li>
+ *   <li>1.8.4: one accepted delivery ends the cooldown, not two in a row
+ *     ({@link DeliveryRetryState#recordSuccess}).</li>
+ *   <li>1.8.5: {@code close()} and {@code flushAndWait} post through a cooldown, because shutdown is the
+ *     last chance to send what is held in memory ({@link DeliveryRetryState#recordFailureDuringWait}).</li>
+ * </ul>
+ * Change these only together with the spec.
+ * <p>
  * Internal: not part of either SDK's public API. Each SDK adapts it to its own event processor interface.
  */
 public class DirectEventProcessor implements Closeable {
@@ -198,7 +214,7 @@ public class DirectEventProcessor implements Closeable {
 
     /**
      * How many refusals of the payload in a row drop a batch: a 400, 413, 415 or 422, in any mix
-     * ({@link LDUtil#isEventPayloadRefused}). Each says the service will not take this body, which posting
+     * ({@link HttpStatusCodes#isEventPayloadRefused}). Each says the service will not take this body, which posting
      * it again will not change, and a kept batch is the oldest and so the next posted: kept for good, it
      * would hold every batch behind it. Two rather than one, so one from a proxy or an incident costs nothing.
      */
