@@ -38,16 +38,27 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
     private final ConnectionMode startingMode;
     private final ModeResolutionTable resolutionTable;
 
+    // Read and reset by build; set by setActiveMode. buildForMode does both under the builder's lock, so that
+    // one environment's build can't take the mode another environment set.
     private ConnectionMode activeMode;
     private boolean includeInitializers = true; // start with initializers
-    private ScheduledExecutorService sharedExecutor;
     /**
-     * The last poll for each context, per environment, kept across rebuilds so polling is rate limited (CONNMODE
-     * 3.1.1). One builder can build data sources for several environments (secondary mobile keys), and one
-     * environment's polls must not delay another's. Keyed by the environment's storage namespace; "" when there is
-     * no storage. In memory only.
+     * What each environment keeps across rebuilds. One builder builds the data sources of every environment
+     * (secondary mobile keys), so nothing one environment uses may be shared with another: not its threads,
+     * which its data source holds for as long as it runs, and not its poll times. Keyed by mobile key.
      */
-    private final Map<String, PollTimes> pollTimesByEnvironment = new HashMap<>();
+    private final Map<String, Environment> environments = new HashMap<>();
+
+    /** One environment's executor and poll times. */
+    private static final class Environment {
+        /** Created on the first build, and shut down when the environment or the builder closes. */
+        ScheduledExecutorService executor;
+        /**
+         * The last poll for each context, kept across rebuilds so polling is rate limited (CONNMODE 3.1.1). In
+         * memory only.
+         */
+        final PollTimes pollTimes = new PollTimes();
+    }
 
     // The useReport warning logs once per builder; build runs again on every
     // connection mode switch.
@@ -103,6 +114,16 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
     }
 
     /**
+     * Builds the data source for a mode: {@link #setActiveMode} then {@link #build}, under one lock, since every
+     * environment's {@link ConnectivityManager} calls this builder.
+     */
+    synchronized DataSource buildForMode(
+            ClientContext clientContext, @NonNull ConnectionMode mode, boolean includeInitializers) {
+        setActiveMode(mode, includeInitializers);
+        return build(clientContext);
+    }
+
+    /**
      * Returns the raw {@link ModeDefinition} for the given mode, used by
      * {@link ConnectivityManager} for the CSFDV2 5.3.8 equivalence check.
      */
@@ -111,7 +132,7 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
     }
 
     @Override
-    public DataSource build(ClientContext clientContext) {
+    public synchronized DataSource build(ClientContext clientContext) {
         if (clientContext.getHttp().isUseReport() && !useReportWarningLogged) {
             useReportWarningLogged = true;
             clientContext.getBaseLogger().warn(
@@ -119,13 +140,15 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
                             + " requests use GET unless usePost is enabled.");
         }
 
-        if (sharedExecutor == null) {
+        Environment environment = environmentFor(clientContext.getMobileKey());
+        if (environment.executor == null) {
             // Pool size 4: supports the FDv2DataSource main loop (1), an active synchronizer
             // such as the streaming event loop (1), and the streaming reset threshold timer
             // (1 short-lived scheduled task). Only one mode is active at a time
-            // (teardown/rebuild), so this pool serves all components.
-            sharedExecutor = Executors.newScheduledThreadPool(4);
+            // (teardown/rebuild), so this pool serves all of one environment's components.
+            environment.executor = Executors.newScheduledThreadPool(4);
         }
+        ScheduledExecutorService executor = environment.executor;
 
         ConnectionMode mode = activeMode != null ? activeMode : startingMode;
 
@@ -135,7 +158,7 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
                     "Mode " + mode + " not found in mode table");
         }
 
-        DataSourceBuildInputs inputs = makeInputs(clientContext);
+        DataSourceBuildInputs inputs = makeInputs(clientContext, environment);
         ResolvedModeDefinition resolved = resolve(modeDef, inputs);
 
         DataSourceUpdateSink baseSink = clientContext.getDataSourceUpdateSink();
@@ -156,7 +179,7 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
                 resolved.getSynchronizerFactories(),
                 resolved.getFdv1FallbackSynchronizerFactory(),
                 (DataSourceUpdateSinkV2) baseSink,
-                sharedExecutor,
+                executor,
                 clientContext.getBaseLogger(),
                 com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_FALLBACK_TIMEOUT_MILLIS,
                 com.launchdarkly.sdk.clientcore.FDv2DataSource.DEFAULT_RECOVERY_TIMEOUT_MILLIS,
@@ -169,15 +192,50 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
         );
     }
 
+    /** Shuts down every environment's executor. A later build starts a new one. */
     @Override
-    public void close() {
-        if (sharedExecutor != null) {
-            sharedExecutor.shutdownNow();
-            sharedExecutor = null;
+    public synchronized void close() {
+        for (Environment environment : environments.values()) {
+            shutDown(environment);
         }
     }
 
-    private DataSourceBuildInputsInternal makeInputs(ClientContext clientContext) {
+    /**
+     * Shuts down one environment's executor, when its {@link ConnectivityManager} closes, leaving the other
+     * environments' running. A later build for it starts a new one; its poll times are kept.
+     */
+    synchronized void closeEnvironment(@Nullable String mobileKey) {
+        Environment environment = environments.get(mobileKey == null ? "" : mobileKey);
+        if (environment != null) {
+            shutDown(environment);
+        }
+    }
+
+    private static void shutDown(Environment environment) {
+        if (environment.executor != null) {
+            environment.executor.shutdownNow();
+            environment.executor = null;
+        }
+    }
+
+    private Environment environmentFor(@Nullable String mobileKey) {
+        String key = mobileKey == null ? "" : mobileKey;
+        Environment environment = environments.get(key);
+        if (environment == null) {
+            environment = new Environment();
+            environments.put(key, environment);
+        }
+        return environment;
+    }
+
+    /** The executor an environment's data sources run on, or null if it has none running. For tests. */
+    @Nullable
+    synchronized ScheduledExecutorService executorFor(@Nullable String mobileKey) {
+        Environment environment = environments.get(mobileKey == null ? "" : mobileKey);
+        return environment == null ? null : environment.executor;
+    }
+
+    private DataSourceBuildInputsInternal makeInputs(ClientContext clientContext, Environment environment) {
         ClientContextImpl impl = ClientContextImpl.get(clientContext);
         SelectorSource selectorSource = impl.getSelectorSource();
         if (selectorSource == null) {
@@ -189,23 +247,17 @@ class FDv2DataSourceBuilder implements ComponentConfigurer<DataSource>, Closeabl
                 clientContext.getHttp(),
                 clientContext.isEvaluationReasons(),
                 selectorSource,
-                sharedExecutor,
+                environment.executor,
                 impl.getPlatformState().getCacheDir(),
                 clientContext.getBaseLogger(),
                 impl.getPerEnvironmentDataIfAvailable(),
-                pollTimesFor(impl.getPerEnvironmentDataIfAvailable())
+                environment.pollTimes
         );
     }
 
-    synchronized PollTimes pollTimesFor(
-            @Nullable PersistentDataStoreWrapper.PerEnvironmentData environmentData) {
-        String key = environmentData == null ? "" : environmentData.getEnvironmentStorage().getNamespace();
-        PollTimes pollTimes = pollTimesByEnvironment.get(key);
-        if (pollTimes == null) {
-            pollTimes = new PollTimes();
-            pollTimesByEnvironment.put(key, pollTimes);
-        }
-        return pollTimes;
+    /** An environment's poll times. For tests. */
+    synchronized PollTimes pollTimesFor(@Nullable String mobileKey) {
+        return environmentFor(mobileKey).pollTimes;
     }
 
     private static ResolvedModeDefinition resolve(

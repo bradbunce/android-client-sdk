@@ -1038,6 +1038,48 @@ public class ConnectivityManagerTest extends EasyMockSupport {
     }
 
     @Test
+    public void fdv2_shutDown_closesOnlyThisEnvironmentInTheBuilder() throws Exception {
+        eventProcessor.setOffline(false);
+        eventProcessor.setInBackground(false);
+        replayAll();
+
+        final BlockingQueue<String> closedEnvironments = new LinkedBlockingQueue<>();
+        final boolean[] wholeBuilderClosed = new boolean[1];
+        FDv2DataSourceBuilder builder = makeFDv2DataSourceFactory();
+        FDv2DataSourceBuilder tracking = new FDv2DataSourceBuilder(
+                Collections.singletonMap(com.launchdarkly.sdk.android.ConnectionMode.STREAMING,
+                        builder.getModeDefinition(com.launchdarkly.sdk.android.ConnectionMode.STREAMING)),
+                com.launchdarkly.sdk.android.ConnectionMode.STREAMING) {
+            @Override
+            public DataSource build(ClientContext clientContext) {
+                return builder.build(clientContext);
+            }
+
+            @Override
+            void closeEnvironment(String mobileKey) {
+                closedEnvironments.add(mobileKey);
+                super.closeEnvironment(mobileKey);
+            }
+
+            @Override
+            public synchronized void close() {
+                wholeBuilderClosed[0] = true;
+                super.close();
+            }
+        };
+
+        createTestManager(defaultTestConfig(false, false), tracking);
+        awaitStartUp();
+        verifyForegroundDataSourceWasCreatedAndStarted(CONTEXT);
+
+        connectivityManager.shutDown();
+        verifyDataSourceWasStopped();
+        assertEquals(MOBILE_KEY, closedEnvironments.poll(1, TimeUnit.SECONDS));
+        assertFalse("the other environments' part of the builder is left running", wholeBuilderClosed[0]);
+        verifyAll();
+    }
+
+    @Test
     public void fdv2_foregroundToBackground_rebuildsDataSource() throws Exception {
         eventProcessor.setOffline(false);
         eventProcessor.setInBackground(false);

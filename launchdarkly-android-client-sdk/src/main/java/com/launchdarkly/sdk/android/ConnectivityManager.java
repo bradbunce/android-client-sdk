@@ -369,16 +369,18 @@ class ConnectivityManager implements ContextDataManager.ContextSwitchListener {
                 view // view will serve as the selector source
         );
 
+        DataSource dataSource;
         if (useFDv2ModeResolution) {
             // CSFDV2 5.3.8 / js-core FDv2DataManagerBase: include initializers only while the
             // selector is still empty (no fully-current payload yet). Once a non-empty selector
             // exists, subsequent rebuilds use synchronizers only.
             boolean includeInitializers =
                     view == null || view.getSelector().isEmpty();
-            ((FDv2DataSourceBuilder) dataSourceFactory).setActiveMode(currentFDv2Mode, includeInitializers);
+            dataSource = ((FDv2DataSourceBuilder) dataSourceFactory)
+                    .buildForMode(clientContext, currentFDv2Mode, includeInitializers);
+        } else {
+            dataSource = dataSourceFactory.build(clientContext);
         }
-
-        DataSource dataSource = dataSourceFactory.build(clientContext);
         currentDataSource.set(dataSource);
         previousModeState.set(newState);
 
@@ -607,7 +609,10 @@ class ConnectivityManager implements ContextDataManager.ContextSwitchListener {
         if (oldDataSource != null) {
             oldDataSource.stop(LDUtil.noOpCallback());
         }
-        if (dataSourceFactory instanceof Closeable) {
+        if (dataSourceFactory instanceof FDv2DataSourceBuilder) {
+            // The builder serves every environment; close only this one's part of it.
+            ((FDv2DataSourceBuilder) dataSourceFactory).closeEnvironment(baseClientContext.getMobileKey());
+        } else if (dataSourceFactory instanceof Closeable) {
             try {
                 ((Closeable) dataSourceFactory).close();
             } catch (IOException ignored) {

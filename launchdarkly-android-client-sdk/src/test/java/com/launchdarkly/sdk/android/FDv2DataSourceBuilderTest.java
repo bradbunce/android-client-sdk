@@ -40,10 +40,18 @@ public class FDv2DataSourceBuilderTest {
     }
 
     private ClientContext makeClientContext(HttpConfiguration http) {
+        return makeClientContext(http, "mobile-key");
+    }
+
+    private ClientContext makeClientContext(String mobileKey) {
+        return makeClientContext(new HttpConfiguration(10_000, Collections.emptyMap(), null, false), mobileKey);
+    }
+
+    private ClientContext makeClientContext(HttpConfiguration http, String mobileKey) {
         LDConfig config = new LDConfig.Builder(AutoEnvAttributes.Disabled).build();
         MockComponents.MockDataSourceUpdateSink sink = new MockComponents.MockDataSourceUpdateSink();
         ClientContext base = new ClientContext(
-                "mobile-key",
+                mobileKey,
                 ENV_REPORTER,
                 logging.logger,
                 config,
@@ -193,7 +201,7 @@ public class FDv2DataSourceBuilderTest {
     @Test
     public void close_shutsDownSharedExecutor() {
         FDv2DataSourceBuilder builder = new FDv2DataSourceBuilder();
-        // build() lazily creates the sharedExecutor
+        // build() lazily creates the environment's executor
         builder.build(makeClientContext());
 
         // Access the executor via reflection to verify shutdown
@@ -230,13 +238,66 @@ public class FDv2DataSourceBuilderTest {
     }
 
     private static ScheduledExecutorService getSharedExecutor(FDv2DataSourceBuilder builder) {
-        try {
-            java.lang.reflect.Field f = FDv2DataSourceBuilder.class.getDeclaredField("sharedExecutor");
-            f.setAccessible(true);
-            return (ScheduledExecutorService) f.get(builder);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        return builder.executorFor("mobile-key");
+    }
+
+    @Test
+    public void eachEnvironmentGetsItsOwnExecutor() {
+        FDv2DataSourceBuilder builder = new FDv2DataSourceBuilder();
+        builder.build(makeClientContext("key-1"));
+        builder.build(makeClientContext("key-2"));
+        ScheduledExecutorService first = builder.executorFor("key-1");
+        ScheduledExecutorService second = builder.executorFor("key-2");
+
+        assertNotNull(first);
+        assertNotNull(second);
+        assertTrue(first != second);
+        builder.close();
+        assertTrue(first.isShutdown());
+        assertTrue(second.isShutdown());
+    }
+
+    @Test
+    public void closeEnvironment_shutsDownOnlyThatEnvironmentsExecutor() {
+        FDv2DataSourceBuilder builder = new FDv2DataSourceBuilder();
+        builder.build(makeClientContext("key-1"));
+        builder.build(makeClientContext("key-2"));
+        ScheduledExecutorService first = builder.executorFor("key-1");
+        ScheduledExecutorService second = builder.executorFor("key-2");
+
+        builder.closeEnvironment("key-1");
+        assertTrue(first.isShutdown());
+        assertFalse(second.isShutdown());
+        assertNull(builder.executorFor("key-1"));
+
+        // A later build for the closed environment starts a new executor.
+        builder.build(makeClientContext("key-1"));
+        ScheduledExecutorService restarted = builder.executorFor("key-1");
+        assertNotNull(restarted);
+        assertFalse(restarted.isShutdown());
+
+        builder.closeEnvironment("unknown-key"); // nothing to close
+        builder.close();
+    }
+
+    @Test
+    public void buildForMode_buildsTheModeItIsGivenWithoutInitializers() {
+        java.util.List<ConnectionMode> builtModes = new java.util.ArrayList<>();
+        java.util.List<Boolean> builtWithInitializers = new java.util.ArrayList<>();
+        FDv2DataSourceBuilder builder = new FDv2DataSourceBuilder() {
+            @Override
+            void setActiveMode(ConnectionMode mode, boolean includeInitializers) {
+                builtModes.add(mode);
+                builtWithInitializers.add(includeInitializers);
+                super.setActiveMode(mode, includeInitializers);
+            }
+        };
+        DataSource ds = builder.buildForMode(makeClientContext(), ConnectionMode.POLLING, false);
+
+        assertNotNull(ds);
+        assertEquals(Collections.singletonList(ConnectionMode.POLLING), builtModes);
+        assertEquals(Collections.singletonList(false), builtWithInitializers);
+        builder.close();
     }
 
     // ---- Default mode table FDv1 fallback slot configuration ----
@@ -379,19 +440,20 @@ public class FDv2DataSourceBuilderTest {
     @Test
     public void eachEnvironmentKeepsItsOwnPollTimes() {
         FDv2DataSourceBuilder builder = new FDv2DataSourceBuilder();
-        PersistentDataStoreWrapper storage =
-                new PersistentDataStoreWrapper(new InMemoryPersistentDataStore(), com.launchdarkly.logging.LDLogger.none());
         LDContext context = LDContext.create("context-key");
 
-        com.launchdarkly.sdk.clientcore.PollTimes first = builder.pollTimesFor(storage.perEnvironmentData("key-1"));
-        assertSame(first, builder.pollTimesFor(storage.perEnvironmentData("key-1")));
+        com.launchdarkly.sdk.clientcore.PollTimes first = builder.pollTimesFor("key-1");
+        assertSame(first, builder.pollTimesFor("key-1"));
         assertSame(builder.pollTimesFor(null), builder.pollTimesFor(null));
 
         first.forContext(context).record(1_000_000);
-        assertEquals(Long.valueOf(1_000_000),
-                builder.pollTimesFor(storage.perEnvironmentData("key-1")).forContext(context).lastPollMillis());
-        assertNull(builder.pollTimesFor(storage.perEnvironmentData("key-2")).forContext(context).lastPollMillis());
+        assertEquals(Long.valueOf(1_000_000), builder.pollTimesFor("key-1").forContext(context).lastPollMillis());
+        assertNull(builder.pollTimesFor("key-2").forContext(context).lastPollMillis());
         assertNull(builder.pollTimesFor(null).forContext(context).lastPollMillis());
+
+        // Closing an environment keeps its poll times, so a restart is still rate limited.
+        builder.closeEnvironment("key-1");
+        assertSame(first, builder.pollTimesFor("key-1"));
         builder.close();
     }
 }
